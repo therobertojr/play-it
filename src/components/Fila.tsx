@@ -24,7 +24,6 @@ const TIPOS_LEGENDA = [
   "vinheta",
   "trilha",
   "hora_certa",
-  "temperatura",
   "texto",
   "pausa",
 ] as const;
@@ -39,7 +38,7 @@ function minutosDe(hora: string): number | null {
 function ChipTipo({ tipo }: { tipo: string }) {
   const visual = visualDoTipo(tipo);
   const classe =
-    tipo === "hora_certa" ? "hora-certa" : tipo === "temperatura" ? "temperatura" : tipo;
+    tipo === "hora_certa" ? "hora-certa" : tipo;
   return (
     <span className={`etiqueta etiqueta-${classe}`} title={visual.rotulo}>
       {visual.codigo}
