@@ -70,7 +70,6 @@ export const SPACES_EXEMPLO: Record<string, BotaoBotoneira[]> = {
   ],
   "Hora certa": [
     { rotulo: "Hora certa", detalhe: "HC", cor: "hora", codigo: "HC" },
-    { rotulo: "Temperatura", detalhe: "TEMP", cor: "hora", codigo: "TEMP" },
   ],
 };
 
