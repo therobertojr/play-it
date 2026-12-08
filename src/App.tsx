@@ -120,7 +120,6 @@ const COR_POR_TIPO: Record<string, string> = {
   texto: "efeito",
   locucao: "musica",
   hora_certa: "hora",
-  temperatura: "hora",
   pausa: "efeito",
   comando: "efeito",
 };
