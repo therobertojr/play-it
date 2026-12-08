@@ -164,7 +164,6 @@ Estrutura recomendada (guia §7) — cria-a antes do primeiro uso:
 ├── Comerciais/     ← spots; o nome começa pelo código: 0055 - Cliente X.mp3
 ├── Trilhas/        ← trilhas TRILHA:<código>
 ├── HoraCerta/      ← vozes da hora certa (ficheiros HH + MM)
-├── Temperatura/    ← vozes da temperatura
 ├── Textos/         ← textos ao vivo (.rtf / .txt)
 ├── Mapas/          ← mapas comerciais do dia: 2026-12-08-seg.txt
 ├── Grades/         ← grades musicais (Grade-Semanal/seg.txt … dom.txt)
@@ -405,11 +404,10 @@ Categorias e comportamento no ar:
 | Trilhas | Fica em loop até o operador parar; o botão dos Spaces entra em loop. |
 | Locuções | Locuções gravadas; no motor, por agora, comporta-se como música (sorteio). |
 | Hora certa | Procura o ficheiro `HHMM.mp3` da hora atual. |
-| Temperatura | Ficheiros por temperatura (ex.: `235.mp3`); precisa de sensor externo — **ainda não ligado**. |
 | Pausa | Insere uma pausa no bloco, sem áudio. Sem ação no motor, por agora. |
 | Comando | Guarda uma linha de comando (ex.: `SAT ON`). Execução **ainda não implementada**. |
 
-Não há categorias personalizadas: as categorias são estas dez.
+Não há categorias personalizadas: as categorias são estas nove.
 
 ### 9.2 Ícones
 
@@ -456,13 +454,36 @@ mesmo cadastro. Duas ressalvas:
 - Sem backend (modo de exemplo), o Gestor trabalha sobre as pastas de
   exemplo e guarda só em `localStorage` — nada é escrito em disco.
 
+### 9.7 Ficheiros registados — tipo, código e validade
+
+Abaixo da lista de pastas, o Gestor mostra os **ficheiros registados**
+do cadastro central (`registos.json` na pasta base): nome, tipo,
+código único e validade de cada um. Sem validade, a linha diz “Sem
+validade — veicula desde o registo”; com validade, mostra o intervalo
+e assinala os ficheiros expirados (“fora da validade — não vai ao
+ar”) e os ainda não válidos.
+
+- **Editar** (só administrador): muda o tipo, o código e a validade
+  (datas com data e hora); a caixa “Sem validade” limpa as duas datas.
+  O código é único por ficheiro — um código já usado por outro ficheiro
+  é recusado (exceto entre comerciais em rodízio).
+- **Remover** (só administrador): tira só o cadastro — o ficheiro no
+  disco fica intacto.
+- **Importar sidecars**: lê os sidecars `<ficheiro>.registro.json`
+  das pastas da rádio para o cadastro central (migração do formato
+  antigo, que só tinha sidecars).
+
+Ver `docs/REGISTRAR.md` §10 e `radio-core/docs/REGISTRO-FICHEIROS.md`.
+
 ## 10. O que ficou pendente (desta fatia)
 
-- **Temperatura (sensor externo):** a categoria existe no Gestor, mas
-  não há leitura de sensor — o ficheiro de temperatura não é escolhido
-  sozinho.
-  não há leitura de sensor — o ficheiro de temperatura não é escolhido
-  sozinho.
+- **Temperatura (descontinuada em 08/12/2026):** a emissora não usa
+  leitura de temperatura. A categoria saiu do Gestor, o código `TEMP`
+  deixou de resolver e deixou de ser um código padrão (continua
+  reservado, para não poder ser recriado com outro significado).
+  Pastas antigas de temperatura ficam no cadastro marcadas como
+  descontinuadas e já não vão ao ar; mapas com `TEMP` dão um aviso de
+  validação e o item é descartado, sem quebrar o mapa.
 - **Comando:** a linha fica guardada no cadastro; o Play It! ainda não
   a executa (sem disparo de rede/relé).
 - **Pausa:** a categoria existe; o motor ainda não insere pausas
@@ -636,7 +657,6 @@ tipo** — nunca só cor, e o tipo repete-se sempre em texto:
 | Vinheta | VIN | Azul `#2563EB` |
 | Trilha | TRI | Laranja `#EA580C` |
 | Hora certa | HC | Cinza-azulado `#475569` |
-| Temperatura | TEMP | Ciano `#0891B2` |
 | Texto | TXT | Violeta `#7C3AED` |
 | Pausa / comando | PAU / CMD | Cinza `#6B7280` |
 
