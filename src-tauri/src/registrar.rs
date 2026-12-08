@@ -71,6 +71,27 @@ pub fn desinstalar() {
     println!("Registrar: sistema operativo sem integração de menu de contexto suportada.");
 }
 
+/// Opções do registo de um ficheiro (flags do `--register`).
+///
+/// Tudo opcional: sem `--tipo`, o tipo é inferido da pasta de
+/// origem do ficheiro; sem `--codigo`, os comerciais recebem o
+/// próximo código numérico livre e os outros tipos ficam sem código
+/// (resolvem-se pela pasta, por sorteio); sem validade, o ficheiro
+/// veicula desde o registo e só para quando o código sai do
+/// mapa/grade. Ver `docs/REGISTRAR.md`.
+#[derive(Debug, Clone, Default)]
+pub struct OpcoesRegisto {
+    /// Tipo do ficheiro: `comercial` | `vinheta` | `locucao` |
+    /// `musica` | `trilha` | `texto`.
+    pub tipo: Option<String>,
+    /// Código único do ficheiro (ex.: `"55"`, `"VH1"`).
+    pub codigo: Option<String>,
+    /// Início da validade (ISO 8601, ex.: `"2026-12-01T00:00:00-03:00"`).
+    pub valido_de: Option<String>,
+    /// Fim da validade (ISO 8601, ex.: `"2026-12-31T23:59:00-03:00"`).
+    pub valido_ate: Option<String>,
+}
+
 /// Regista um ficheiro de áudio para o PC do ar (o clique no menu).
 ///
 /// 1. Copia o ficheiro para a pasta de entrada (`~/Radio/Entrada/`
@@ -80,10 +101,22 @@ pub fn desinstalar() {
 /// 2. Calcula o SHA-256 (auditoria) e o MD5 (compatibilidade).
 /// 3. Mede a duração (Symphonia; Opus/WMA ficam sem duração aqui —
 ///    o Play It! mede-as com o ffmpeg ao indexar).
-/// 4. Escreve o sidecar `<ficheiro>.registro.json` com tudo isto e
-///    o instante do registo — é o que o Play It! lê para atribuir o
-///    código numérico, sem decodificar outra vez.
+/// 4. Escreve o sidecar `<ficheiro>.registro.json` com tudo isto, o
+///    tipo, o código e a validade, e actualiza o registro central
+///    `registos.json` na pasta base da rádio — é o que o Play It!
+///    lê para atribuir o código e verificar a validade, sem precisar
+///    de decodificar o ficheiro outra vez.
+/// 5. O código é único por ficheiro (só os comerciais partilham
+///    código, para o rodízio de spots do mesmo cliente); um código
+///    já usado por outro ficheiro é recusado com erro claro.
 pub fn registar_ficheiro(caminho: &str) {
+    registar_ficheiro_com_opcoes(caminho, OpcoesRegisto::default());
+}
+
+/// Regista um ficheiro com tipo, código e validade explícitos
+/// (ver [`OpcoesRegisto`]). Erros de registo terminam o processo
+/// com mensagem clara — é o comportamento do utilitário de CLI.
+pub fn registar_ficheiro_com_opcoes(caminho: &str, opcoes: OpcoesRegisto) {
     if caminho.trim().is_empty() {
         eprintln!("Uso: play-it --register <ficheiro>");
         std::process::exit(2);
@@ -161,13 +194,97 @@ pub fn registar_ficheiro(caminho: &str) {
         .ok()
         .map(|audio| audio.duracao_ms());
     let tamanho_bytes = std::fs::metadata(&destino).map(|m| m.len()).unwrap_or(0);
-    let registado_em = radio_core::iso8601_de_epoch(
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-        -180,
-    );
+    let agora_epoch = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let registado_em = radio_core::iso8601_de_epoch(agora_epoch, -180);
+
+    // Tipo: explícito na linha de comando, ou inferido da pasta de
+    // origem do ficheiro (ex.: `Comerciais/` → comercial).
+    let tipo = match opcoes.tipo.as_deref() {
+        Some(t) => match radio_core::TipoFicheiro::a_partir_de_id(t) {
+            Some(tipo) => tipo,
+            None => {
+                eprintln!("Registrar: tipo desconhecido {t:?} — use comercial, vinheta, locucao, musica, trilha ou texto.");
+                std::process::exit(1);
+            }
+        },
+        None => {
+            let pasta_origem = origem
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            radio_core::TipoFicheiro::inferir_da_pasta(&pasta_origem)
+        }
+    };
+
+    // Validade: datas ISO 8601 opcionais; sem fuso, lêem-se como
+    // hora da emissora (-03:00).
+    let parse_validade = |rotulo: &str, valor: &Option<String>| -> Option<u64> {
+        valor.as_deref().map(|iso| match radio_core::epoch_de_iso8601(iso, -180) {
+            Some(epoch) => epoch,
+            None => {
+                eprintln!("Registrar: {rotulo} inválido {iso:?} — use ISO 8601, ex.: \"2026-12-31T23:59:00-03:00\".");
+                std::process::exit(1);
+            }
+        })
+    };
+    let valido_de = parse_validade("valido-de", &opcoes.valido_de);
+    let valido_ate = parse_validade("valido-ate", &opcoes.valido_ate);
+
+    // Registro central (`registos.json` na pasta base da rádio,
+    // que é a pasta-mãe da pasta de entrada): carrega o existente,
+    // atribui o código e grava. O código é único por ficheiro (só
+    // os comerciais partilham código, para o rodízio).
+    let base_radio = entrada
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| entrada.clone());
+    let caminho_registo = base_radio.join(radio_core::NOME_FICHEIRO_REGISTO);
+    let mut registro_central =
+        radio_core::RegistroFicheiros::carregar_de_ficheiro(&caminho_registo).unwrap_or_else(|e| {
+            eprintln!("Registrar: {e}");
+            std::process::exit(1);
+        });
+    let codigo = match opcoes.codigo.as_deref() {
+        Some(c) if !c.trim().is_empty() => Some(c.trim().to_string()),
+        _ => {
+            if tipo == radio_core::TipoFicheiro::Comercial {
+                Some(registro_central.proximo_codigo_numerico())
+            } else {
+                None
+            }
+        }
+    };
+    let destino_texto = destino.to_string_lossy().into_owned();
+    let registo = match radio_core::FicheiroRegistado::novo(
+        &destino_texto,
+        tipo,
+        codigo.as_deref(),
+        Some(sha256.clone()),
+        Some(md5.clone()),
+        duracao_ms,
+        agora_epoch,
+        valido_de,
+        valido_ate,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("Registrar: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Err(e) = registro_central.adicionar(registo.clone()) {
+        eprintln!("Registrar: {e}");
+        std::process::exit(1);
+    }
+    if let Err(e) = registro_central.guardar_em_ficheiro(&caminho_registo) {
+        eprintln!("Registrar: {e}");
+        std::process::exit(1);
+    }
+
     let sidecar = destino.with_extension(format!(
         "{}.registro.json",
         destino
@@ -176,11 +293,24 @@ pub fn registar_ficheiro(caminho: &str) {
             .unwrap_or_default()
     ));
     let json = format!(
-        "{{\n  \"ficheiro\": {},\n  \"origem\": {},\n  \"sha256\": \"{sha256}\",\n  \"md5\": \"{md5}\",\n  \"duracao_ms\": {},\n  \"tamanho_bytes\": {tamanho_bytes},\n  \"registado_em\": \"{registado_em}\",\n  \"codigo\": null\n}}",
+        "{{\n  \"ficheiro\": {},\n  \"origem\": {},\n  \"sha256\": \"{sha256}\",\n  \"md5\": \"{md5}\",\n  \"duracao_ms\": {},\n  \"tamanho_bytes\": {tamanho_bytes},\n  \"registado_em\": \"{registado_em}\",\n  \"codigo\": {},\n  \"tipo\": \"{}\",\n  \"valido_de\": {},\n  \"valido_ate\": {}\n}}",
         json_texto(&nome_destino),
         json_texto(caminho),
         match duracao_ms {
             Some(ms) => ms.to_string(),
+            None => "null".to_string(),
+        },
+        match &registo.codigo {
+            Some(c) => json_texto(c),
+            None => "null".to_string(),
+        },
+        tipo.id(),
+        match valido_de {
+            Some(epoch) => json_texto(&radio_core::iso8601_de_epoch(epoch, -180)),
+            None => "null".to_string(),
+        },
+        match valido_ate {
+            Some(epoch) => json_texto(&radio_core::iso8601_de_epoch(epoch, -180)),
             None => "null".to_string(),
         },
     );
@@ -196,6 +326,12 @@ pub fn registar_ficheiro(caminho: &str) {
         entrada.display()
     );
     println!("Registrar: SHA-256: {sha256}");
+    println!("Registrar: tipo: {}", tipo.rotulo());
+    match &registo.codigo {
+        Some(c) => println!("Registrar: código: {c}"),
+        None => println!("Registrar: sem código (resolve-se pela pasta, por sorteio)."),
+    }
+    println!("Registrar: validade: {}", registo.descricao_validade());
     match duracao_ms {
         Some(ms) => println!("Registrar: duração: {} ms", ms),
         None => println!(
@@ -203,8 +339,8 @@ pub fn registar_ficheiro(caminho: &str) {
         ),
     }
     println!("Registrar: sidecar: {}", sidecar.display());
-    println!("Registrar: o Play It! (PC do ar) vigia esta pasta e auto-indexa o ficheiro,");
-    println!("Registrar: atribuindo o próximo código numérico. Ver docs/REGISTRAR.md.");
+    println!("Registrar: registo central: {}", caminho_registo.display());
+    println!("Registrar: o Play It! (PC do ar) vigia esta pasta e auto-indexa o ficheiro.");
     println!("Registrar: se o PC do ar estiver desligado, o ficheiro fica nesta pasta");
     println!("Registrar: (fila local) e é indexado quando a rede voltar.");
 }
