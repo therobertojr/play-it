@@ -14,14 +14,18 @@
 // do gestor de ficheiros. Ver docs/REGISTRAR.md para o fluxo completo
 // (cópia para \\PC-DO-AR\Radio\Entrada\, auto-indexação, fila local).
 //
-// TODO(CONTRATO): o cálculo de SHA-256 + leitura de ID3 no registo
-// passa a usar o `radio-core` (módulo de indexação) quando ele existir
-// — aqui o registo copia o ficheiro e deixa a indexação (duração, ID3,
-// SHA-256, código atribuído) para o Play It!, que vigia a pasta Entrada.
+// O registo calcula o SHA-256 do ficheiro copiado (hash de auditoria)
+// e escreve um sidecar `<ficheiro>.registro.json` com o SHA-256, o
+// MD5 (compatibilidade), a duração medida e o instante do registo —
+// é esse sidecar que o Play It! lê para indexar o ficheiro e atribuir
+// o código numérico, sem precisar de o decodificar outra vez.
 
 use std::path::{Path, PathBuf};
 
 /// Extensões de áudio que ganham o verbo "Registrar no Play It!".
+/// (Só no Windows — no Linux o registo é um script do Nautilus /
+/// ServiceMenu do Dolphin, sem lista de extensões no código.)
+#[cfg(target_os = "windows")]
 const EXTENSOES: [&str; 6] = ["mp3", "wav", "ogg", "opus", "m4a", "flac"];
 
 /// Pasta de entrada do PC do ar. Por defeito, `~/Radio/Entrada/` (o PC
@@ -68,6 +72,17 @@ pub fn desinstalar() {
 }
 
 /// Regista um ficheiro de áudio para o PC do ar (o clique no menu).
+///
+/// 1. Copia o ficheiro para a pasta de entrada (`~/Radio/Entrada/`
+///    ou `PLAYIT_ENTRADA`). Se já existir um ficheiro com o mesmo
+///    nome e o mesmo SHA-256, não copia outra vez (já registado); se
+///    o conteúdo for diferente, guarda como `<nome>-2.<ext>`.
+/// 2. Calcula o SHA-256 (auditoria) e o MD5 (compatibilidade).
+/// 3. Mede a duração (Symphonia; Opus/WMA ficam sem duração aqui —
+///    o Play It! mede-as com o ffmpeg ao indexar).
+/// 4. Escreve o sidecar `<ficheiro>.registro.json` com tudo isto e
+///    o instante do registo — é o que o Play It! lê para atribuir o
+///    código numérico, sem decodificar outra vez.
 pub fn registar_ficheiro(caminho: &str) {
     if caminho.trim().is_empty() {
         eprintln!("Uso: play-it --register <ficheiro>");
@@ -80,24 +95,124 @@ pub fn registar_ficheiro(caminho: &str) {
     }
     let entrada = pasta_entrada();
     if let Err(e) = std::fs::create_dir_all(&entrada) {
-        eprintln!("Registrar: não foi possível criar a pasta de entrada {}: {e}", entrada.display());
+        eprintln!(
+            "Registrar: não foi possível criar a pasta de entrada {}: {e}",
+            entrada.display()
+        );
         std::process::exit(1);
     }
-    let nome = origem.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let destino = entrada.join(&nome);
-    match std::fs::copy(origem, &destino) {
-        Ok(_) => {
-            println!("Registrar: \"{nome}\" copiado para {}.", entrada.display());
-            println!("Registrar: o Play It! (PC do ar) vigia esta pasta e auto-indexa o ficheiro,");
-            println!("Registrar: atribuindo o próximo código numérico. Ver docs/REGISTRAR.md.");
-            println!("Registrar: se o PC do ar estiver desligado, o ficheiro fica nesta pasta");
-            println!("Registrar: (fila local) e é indexado quando a rede voltar.");
+    let nome = origem
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    // SHA-256 da origem, para detetar duplicados antes de copiar.
+    let (sha256_origem, _) = match radio_core::track::hash_file(origem) {
+        Ok(par) => par,
+        Err(e) => {
+            eprintln!("Registrar: não foi possível ler {caminho}: {e}");
+            std::process::exit(1);
         }
+    };
+    let mut destino = entrada.join(&nome);
+    let mut sufixo = 2u32;
+    while destino.exists() {
+        match radio_core::track::hash_file(&destino) {
+            Ok((sha_existente, _)) if sha_existente == sha256_origem => {
+                println!("Registrar: \"{nome}\" já estava registado (mesmo SHA-256).");
+                println!("Registrar: nada foi copiado outra vez.");
+                return;
+            }
+            _ => {}
+        }
+        let haste = Path::new(&nome)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| nome.clone());
+        let ext = Path::new(&nome)
+            .extension()
+            .map(|s| format!(".{}", s.to_string_lossy()))
+            .unwrap_or_default();
+        destino = entrada.join(format!("{haste}-{sufixo}{ext}"));
+        sufixo += 1;
+    }
+    match std::fs::copy(origem, &destino) {
+        Ok(_) => {}
         Err(e) => {
             eprintln!("Registrar: falha ao copiar para {}: {e}", entrada.display());
             std::process::exit(1);
         }
     }
+    let nome_destino = destino
+        .file_name()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or(nome);
+    let (sha256, md5) = match radio_core::track::hash_file(&destino) {
+        Ok(par) => par,
+        Err(e) => {
+            eprintln!(
+                "Registrar: não foi possível calcular o hash de {}: {e}",
+                destino.display()
+            );
+            std::process::exit(1);
+        }
+    };
+    let duracao_ms = radio_core::decode::decode_file(&destino)
+        .ok()
+        .map(|audio| audio.duracao_ms());
+    let tamanho_bytes = std::fs::metadata(&destino).map(|m| m.len()).unwrap_or(0);
+    let registado_em = radio_core::iso8601_de_epoch(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        -180,
+    );
+    let sidecar = destino.with_extension(format!(
+        "{}.registro.json",
+        destino
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let json = format!(
+        "{{\n  \"ficheiro\": {},\n  \"origem\": {},\n  \"sha256\": \"{sha256}\",\n  \"md5\": \"{md5}\",\n  \"duracao_ms\": {},\n  \"tamanho_bytes\": {tamanho_bytes},\n  \"registado_em\": \"{registado_em}\",\n  \"codigo\": null\n}}",
+        json_texto(&nome_destino),
+        json_texto(caminho),
+        match duracao_ms {
+            Some(ms) => ms.to_string(),
+            None => "null".to_string(),
+        },
+    );
+    if let Err(e) = std::fs::write(&sidecar, json) {
+        eprintln!(
+            "Registrar: não foi possível escrever {}: {e}",
+            sidecar.display()
+        );
+        std::process::exit(1);
+    }
+    println!(
+        "Registrar: \"{nome_destino}\" copiado para {}.",
+        entrada.display()
+    );
+    println!("Registrar: SHA-256: {sha256}");
+    match duracao_ms {
+        Some(ms) => println!("Registrar: duração: {} ms", ms),
+        None => println!(
+            "Registrar: duração por medir (formato sem decode Symphonia — o Play It! mede ao indexar)."
+        ),
+    }
+    println!("Registrar: sidecar: {}", sidecar.display());
+    println!("Registrar: o Play It! (PC do ar) vigia esta pasta e auto-indexa o ficheiro,");
+    println!("Registrar: atribuindo o próximo código numérico. Ver docs/REGISTRAR.md.");
+    println!("Registrar: se o PC do ar estiver desligado, o ficheiro fica nesta pasta");
+    println!("Registrar: (fila local) e é indexado quando a rede voltar.");
+}
+
+/// Escapa uma string para JSON (aspas e barras invertidas).
+fn json_texto(valor: &str) -> String {
+    let escapado = valor.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escapado}\"")
 }
 
 // ─── Windows ────────────────────────────────────────────────────────────
@@ -119,7 +234,10 @@ fn reg_add(chave: &str, valor: &str) -> std::io::Result<()> {
     if estado.success() {
         Ok(())
     } else {
-        Err(std::io::Error::new(std::io::ErrorKind::Other, format!("reg add falhou para {chave}")))
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("reg add falhou para {chave}"),
+        ))
     }
 }
 
@@ -129,9 +247,8 @@ fn instalar_windows() {
     let comando = format!("\"{exe}\" register \"%1\"");
     let mut ok = true;
     for ext in EXTENSOES {
-        let base = format!(
-            r"HKCU\Software\Classes\SystemFileAssociations\.{ext}\shell\RegistrarPlayIt"
-        );
+        let base =
+            format!(r"HKCU\Software\Classes\SystemFileAssociations\.{ext}\shell\RegistrarPlayIt");
         if reg_add(&base, "Registrar no Play It!").is_err()
             || reg_add(&format!("{base}\\command"), &comando).is_err()
         {
@@ -148,9 +265,8 @@ fn instalar_windows() {
 #[cfg(target_os = "windows")]
 fn desinstalar_windows() {
     for ext in EXTENSOES {
-        let chave = format!(
-            r"HKCU\Software\Classes\SystemFileAssociations\.{ext}\shell\RegistrarPlayIt"
-        );
+        let chave =
+            format!(r"HKCU\Software\Classes\SystemFileAssociations\.{ext}\shell\RegistrarPlayIt");
         let _ = std::process::Command::new("reg")
             .args(["delete", &chave, "/f"])
             .status();
