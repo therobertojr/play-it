@@ -3,13 +3,15 @@
 // Usados quando o backend Tauri não responde — por exemplo, ao correr a UI
 // só com `npm run dev`, ou antes de o radio-core estar ligado.
 // NUNCA são dados reais da emissora: são os códigos do mapa de exemplo do
-// manual do Playlist Digital 5 (06:00–08:00) e nomes genéricos.
+// mapa de exemplo 06:00–08:00 e nomes genéricos.
 
 export interface ItemFila {
   hora: string;
   tipo: "musica" | "comercial" | "vinheta" | "hora_certa" | "texto";
   titulo: string;
   detalhe: string;
+  /** Item com ficheiro em falta / erro — mostra-se riscado, a vermelho, com ✕. */
+  erro?: boolean;
 }
 
 export const NO_AR_EXEMPLO = {
@@ -41,9 +43,15 @@ export interface BotaoBotoneira {
   cor: string;
   /** Código que o botão dispara no motor (VH, 55, VHTVP1, …). */
   codigo: string;
+  /**
+   * Quando definido, o botão é um atalho de pasta criado no Gestor:
+   * dispara a pasta com este código (`motor_disparar_pasta`) em vez
+   * de um código do mapa.
+   */
+  pasta?: string;
 }
 
-export const BOTONEIRA_EXEMPLO: Record<string, BotaoBotoneira[]> = {
+export const SPACES_EXEMPLO: Record<string, BotaoBotoneira[]> = {
   Vinhetas: [
     { rotulo: "VH — Hora", detalhe: "Vinheta", cor: "vinheta", codigo: "VH" },
     { rotulo: "VHC — Hora certa", detalhe: "Vinheta", cor: "vinheta", codigo: "VHC" },
@@ -87,6 +95,10 @@ export interface PastaRegistada {
   nome: string;
   caminho: string;
   tipo: string;
+  /** Nome do ícone escolhido na pasta `Icones` (opcional). */
+  icone?: string | null;
+  /** Linha de comando (só para pastas do tipo `comando`). */
+  comando?: string | null;
 }
 
 export const PASTAS_EXEMPLO: PastaRegistada[] = [
