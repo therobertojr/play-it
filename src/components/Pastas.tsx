@@ -1,23 +1,22 @@
 import { useMemo, useState } from "react";
-import { PASTAS_EXEMPLO } from "../lib/exemplo";
+import type { PastaRegistada } from "../lib/exemplo";
 
 /**
  * Pastas — atalhos para as pastas registadas (músicas, vinhetas,
  * comerciais, trilhas, hora certa, textos), com busca instantânea
- * por nome, código ou tipo. Filosofia do Áudio Master (§2.3):
- * "a pasta é a verdade" — não há cadastro de áudio obrigatório.
+ * por nome, código ou tipo. A pasta é a verdade: não há cadastro
+ * de áudio obrigatório.
  *
- * No MVP as pastas são as de exemplo; o registo real de pastas
- * (Make It! / configuração do Play It!) grava em SQLite + pastas.json
- * (guia §7) e chega numa fatia seguinte.
+ * A lista vem da App (Gestor / `pastas.json`); sem backend, são as
+ * pastas de exemplo.
  */
-export default function Pastas() {
+export default function Pastas({ pastas }: { pastas: PastaRegistada[] }) {
   const [busca, setBusca] = useState("");
 
   const filtradas = useMemo(() => {
     const termo = busca.trim().toLowerCase();
-    if (!termo) return PASTAS_EXEMPLO;
-    return PASTAS_EXEMPLO.filter((pasta) =>
+    if (!termo) return pastas;
+    return pastas.filter((pasta) =>
       `${pasta.codigo} ${pasta.nome} ${pasta.caminho} ${pasta.tipo}`
         .toLowerCase()
         .includes(termo),
