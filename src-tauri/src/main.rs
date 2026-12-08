@@ -2,7 +2,7 @@
 //
 // Sem argumentos, abre a janela Tauri normal (o playout).
 // Com argumentos, comporta-se como o utilitário Registrar
-// (equivalente ao Ligacao.exe do Playlist Digital) — ver
+// (regista o menu de contexto do Windows) — ver
 // docs/REGISTRAR.md e src/registrar.rs:
 //
 //   play-it --install                regista "Registrar no Play It!" no menu de contexto
