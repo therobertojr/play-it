@@ -38,29 +38,31 @@ export const FILA_EXEMPLO: ItemFila[] = [
 export interface BotaoBotoneira {
   rotulo: string;
   detalhe: string;
-  cor: "vinheta" | "comercial" | "efeito" | "hora";
+  cor: string;
+  /** Código que o botão dispara no motor (VH, 55, VHTVP1, …). */
+  codigo: string;
 }
 
 export const BOTONEIRA_EXEMPLO: Record<string, BotaoBotoneira[]> = {
   Vinhetas: [
-    { rotulo: "VH — Hora", detalhe: "Vinheta", cor: "vinheta" },
-    { rotulo: "VHC — Hora certa", detalhe: "Vinheta", cor: "vinheta" },
-    { rotulo: "Abertura jornal", detalhe: "Vinheta", cor: "vinheta" },
-    { rotulo: "Encerramento", detalhe: "Vinheta", cor: "vinheta" },
+    { rotulo: "VH — Hora", detalhe: "Vinheta", cor: "vinheta", codigo: "VH" },
+    { rotulo: "VHC — Hora certa", detalhe: "Vinheta", cor: "vinheta", codigo: "VHC" },
+    { rotulo: "Abertura jornal", detalhe: "Vinheta", cor: "vinheta", codigo: "VH" },
+    { rotulo: "Encerramento", detalhe: "Vinheta", cor: "vinheta", codigo: "VH" },
   ],
   Comerciais: [
-    { rotulo: "Spot 0023", detalhe: "Comercial", cor: "comercial" },
-    { rotulo: "Spot 0055", detalhe: "Comercial", cor: "comercial" },
-    { rotulo: "Spot 0062", detalhe: "Comercial", cor: "comercial" },
+    { rotulo: "Spot 0023", detalhe: "Comercial", cor: "comercial", codigo: "23" },
+    { rotulo: "Spot 0055", detalhe: "Comercial", cor: "comercial", codigo: "55" },
+    { rotulo: "Spot 0062", detalhe: "Comercial", cor: "comercial", codigo: "62" },
   ],
   Efeitos: [
-    { rotulo: "Aplausos", detalhe: "Efeito", cor: "efeito" },
-    { rotulo: "Sirene", detalhe: "Efeito", cor: "efeito" },
-    { rotulo: "Risadas", detalhe: "Efeito", cor: "efeito" },
+    { rotulo: "Aplausos", detalhe: "Efeito", cor: "efeito", codigo: "VH" },
+    { rotulo: "Sirene", detalhe: "Efeito", cor: "efeito", codigo: "VH" },
+    { rotulo: "Risadas", detalhe: "Efeito", cor: "efeito", codigo: "VH" },
   ],
   "Hora certa": [
-    { rotulo: "Hora certa", detalhe: "HC", cor: "hora" },
-    { rotulo: "Temperatura", detalhe: "TEMP", cor: "hora" },
+    { rotulo: "Hora certa", detalhe: "HC", cor: "hora", codigo: "HC" },
+    { rotulo: "Temperatura", detalhe: "TEMP", cor: "hora", codigo: "TEMP" },
   ],
 };
 
