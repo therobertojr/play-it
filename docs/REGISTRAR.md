@@ -185,21 +185,32 @@ setx PLAYIT_ENTRADA "\\PC-DO-AR\Radio\Entrada\"
 ```
 
    (Depois fecha e reabre a sessão para a variável valer.)
-4. O Play It! (PC do ar) **vigia essa pasta e auto-indexa** o ficheiro:
-   lê duração e ID3, calcula o SHA-256 e atribui o **próximo código
-   numérico** — mostrando depois o código atribuído ao utilizador.
-   O original é sempre preservado; a edição de pontos (início/fim, fade)
-   é não-destrutiva (metadados em SQLite, nunca reescrita do ficheiro).
+4. O Registrar calcula o **SHA-256** (auditoria) e o **MD5**
+   (compatibilidade) do ficheiro copiado, mede a **duração** com a
+   Symphonia (Opus/WMA ficam sem duração aqui — o Play It! mede-as
+   com o ffmpeg ao indexar) e escreve o sidecar
+   `<ficheiro>.registro.json` ao lado do áudio, com o SHA-256, o
+   MD5, a duração, o tamanho, o instante do registo e `codigo: null`.
+   O Play It! (PC do ar) **vigia essa pasta e auto-indexa** o ficheiro:
+   lê o sidecar (sem precisar de decodificar outra vez), lê a ID3 e
+   atribui o **próximo código numérico** — mostrando depois o código
+   atribuído ao utilizador. O original é sempre preservado; a edição
+   de pontos (início/fim, fade) é não-destrutiva (metadados em SQLite,
+   nunca reescrita do ficheiro).
 5. O código entra no mapa do dia como qualquer outro comercial
    (`06:00 VH, 55, …`).
 
-**Estado neste scaffold:** os passos 1–3 estão implementados
+**Estado atual:** os passos 1–4 estão implementados
 (`src-tauri/src/registrar.rs`, função `registar_ficheiro()` — cópia
-para a pasta de entrada + mensagens). O passo 4 (leitura de ID3,
-SHA-256 e atribuição do código) é um **TODO documentado no código**:
-passa a usar o `radio-core` (módulo de indexação) quando ele existir —
-o Play It! vigia a pasta Entrada e indexa o que lá cair. Até lá, o
-ficheiro fica copiado na Entrada, pronto a indexar.
+para a pasta de entrada + SHA-256/MD5 + duração + sidecar
+`<ficheiro>.registro.json`). Falta a indexação no Play It! (ler o
+sidecar e atribuir o código — a leitura de ID3 e a atribuição do
+código são o próximo passo; até lá, o código é atribuído pelo
+operador ao dar entrada ao ficheiro, renomeando para
+`0055 - Cliente X.mp3` na pasta `Comerciais/`, por exemplo).
+Se o ficheiro já existir na entrada com o mesmo SHA-256, o Registrar
+não copia outra vez (já registado); se o conteúdo for diferente,
+guarda como `<nome>-2.<ext>`.
 
 **Áudio do WhatsApp sem converter à mão (guia §11.2):** arrastar o
 ficheiro (`.ogg`/`.opus`, `.m4a`) diretamente para o Registrar. O
@@ -265,8 +276,10 @@ play-it --uninstall
 - **Windows 11:** o item só aparece em “Mostrar mais opções”
   (menu clássico). O menu compacto moderno exigiria `IExplorerCommand` /
   app empacotada — fora do MVP (guia §11.4).
-- **Indexação automática (passo 4 do §5):** TODO — depende do
-  `radio-core` (leitura de ID3 + SHA-256 + atribuição de código).
+- **Indexação automática (passo 4 do §5):** o sidecar
+  `<ficheiro>.registro.json` já é escrito pelo Registrar (SHA-256,
+  MD5, duração); falta o Play It! ler o sidecar, ler a ID3 e atribuir
+  o código numérico automaticamente.
 - **Código atribuído:** até a indexação existir, o código é atribuído
   pelo operador ao dar entrada ao ficheiro (renomear para
   `0055 - Cliente X.mp3` na pasta `Comerciais/`, por exemplo).
