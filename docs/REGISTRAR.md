@@ -1,8 +1,7 @@
-# Registrar — o equivalente ao Ligacao.exe
+# Registrar — menu de contexto "Registrar no Play It!"
 
 Como registar um áudio para o PC do ar a partir de qualquer PC da
-redação, com um clique no botão direito — exatamente como o
-`Ligacao.exe` do Playlist Digital. Fonte: `guia-design-automacao-radio.md`
+redação, com um clique no botão direito. Fonte: `guia-design-automacao-radio.md`
 §11.4.
 
 ---
@@ -10,7 +9,7 @@ redação, com um clique no botão direito — exatamente como o
 ## Índice
 
 1. [O que é e para que serve](#1-o-que-é-e-para-que-serve)
-2. [Como o Playlist faz (referência)](#2-como-o-playlist-faz-referência)
+2. [A ideia (referência)](#2-a-ideia-referência)
 3. [Como o Play It! faz — Windows](#3-como-o-play-it-faz--windows)
 4. [Como o Play It! faz — Linux](#4-como-o-play-it-faz--linux)
 5. [O fluxo completo (o que acontece ao clicar)](#5-o-fluxo-completo-o-que-acontece-ao-clicar)
@@ -36,15 +35,16 @@ Ver `src-tauri/src/registrar.rs` e `src-tauri/src/main.rs`.
 
 ---
 
-## 2. Como o Playlist faz (referência)
+## 2. A ideia (referência)
 
-O `Ligacao.exe`, dentro de `Playlist\Pgm`, corrido uma vez, escreve no
-registo do Windows um verbo de contexto. Depois, botão direito num áudio
-→ “Registrar” → o spot fica registado para o PC do ar.
+A ideia é a que outros sistemas de automação de rádio usam há anos:
+um pequeno utilitário, corrido uma vez, escreve no registo do Windows
+um verbo de contexto. Depois, botão direito num áudio → “Registrar” →
+o spot fica registado para o PC do ar.
 
-O Play It! faz exatamente o mesmo, com duas diferenças que é preciso
-conhecer (ver §9): no Windows 11 o verbo aparece no menu clássico, e no
-Linux não há registo — há scripts do gestor de ficheiros.
+O Play It! faz o mesmo, com duas diferenças que é preciso conhecer
+(ver §9): no Windows 11 o verbo aparece no menu clássico, e no Linux
+não há registo — há scripts do gestor de ficheiros.
 
 ---
 
@@ -110,8 +110,7 @@ Na prática, no Windows 11:
 2. Clica em **“Mostrar mais opções”** (último item do menu).
 3. Clica em **“Registrar no Play It!”**.
 
-No Windows 10 o comportamento é idêntico ao `Ligacao.exe`: o item
-aparece logo no primeiro menu.
+No Windows 10 o item aparece logo no primeiro menu.
 
 ---
 
