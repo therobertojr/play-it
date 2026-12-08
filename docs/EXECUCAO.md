@@ -14,7 +14,11 @@ problemas mais comuns — com o **erro exato e a correção**.
 4. [Configurar as pastas](#4-configurar-as-pastas)
 5. [Primeiro uso — passo a passo](#5-primeiro-uso--passo-a-passo)
 6. [Solução de problemas comuns](#6-solução-de-problemas-comuns)
-7. [O que não foi verificado neste scaffold](#7-o-que-não-foi-verificado-neste-scaffold)
+8. [Barra de ferramentas, Spaces, layout e reinício suave](#8-barra-de-ferramentas-spaces-layout-e-reinício-suave)
+9. [Gestor — cadastro de pastas de trabalho](#9-gestor--cadastro-de-pastas-de-trabalho)
+10. [O que ficou pendente (desta fatia)](#10-o-que-ficou-pendente-desta-fatia)
+11. [O que não foi verificado](#11-o-que-não-foi-verificado)
+12. [Temas — claro por omissão, personalizável](#12-temas--claro-por-omissão-personalizável)
 
 ---
 
@@ -55,7 +59,7 @@ npm run dev
 
 Abre <http://localhost:1420> no navegador. A UI mostra o aviso
 **“Modo de exemplo”** e usa os dados de `src/lib/exemplo.ts` (mapa
-06:00–08:00 do manual do Playlist Digital 5). Serve para trabalhar no
+06:00–08:00). Serve para trabalhar no
 layout sem compilar Rust — mas **nenhum comando Tauri funciona** neste
 modo (carregar mapa, fila, registo de execução). É o modo em que este
 scaffold foi testado.
@@ -146,9 +150,10 @@ A lista de alvos vem de `src-tauri/tauri.conf.json` →
 
 ## 4. Configurar as pastas
 
-O Play It! trabalha com **pastas registadas** — a filosofia do Áudio
-Master: “a pasta é a verdade” (guia §2.3). Não há cadastro obrigatório
-de áudio: o que está na pasta, está no ar.
+O Play It! trabalha com **pastas registadas** — “a pasta é a verdade”.
+Não há cadastro obrigatório de áudio: o que está na pasta, está no ar.
+As pastas registam-se no **Gestor** (ver §8) e ficam em `pastas.json`
+na pasta base, o mesmo ficheiro que o Make It! lê.
 
 Estrutura recomendada (guia §7) — cria-a antes do primeiro uso:
 
@@ -170,11 +175,9 @@ Estrutura recomendada (guia §7) — cria-a antes do primeiro uso:
 No Windows, `~/Radio/` é `%USERPROFILE%\Radio\` (ex.:
 `C:\Users\Roberto\Radio\`).
 
-**Estado neste scaffold:** a tela **Pastas** mostra as pastas de exemplo
-(`src/lib/exemplo.ts`). O registo real de pastas — guardar caminho +
-código em SQLite (`radio.db`) e num `pastas.json` legível (guia §7) — é
-uma fatia seguinte (Make It! / configuração do Play It!). Até lá, usa
-esta estrutura de pastas e o mapa de exemplo em `fixtures/mapas/`.
+**Estado atual:** a tela **Pastas** mostra as pastas do Gestor (ou as
+de exemplo sem backend). O registo vive em `pastas.json` na pasta base;
+o índice SQLite (`radio.db`, guia §7) continua a ser uma fatia seguinte.
 
 ---
 
@@ -197,11 +200,12 @@ cp fixtures/mapas/2026-12-08-seg.txt ~/Radio/Mapas/
 npm run tauri dev
 ```
 
-4. Na tela inicial, clica em **“Carregar mapa do dia (.txt)”** — o
-   Play It! lê `fixtures/mapas/2026-12-08-seg.txt` com o parser do
-   `radio-core` e monta a fila do dia (06:00–08:00).
-5. Explora a **botoneira** (abas Vinhetas / Comerciais / Efeitos /
+4. Na tela inicial, clica em **“Carregar mapa”** na barra de
+   ferramentas — o Play It! lê `fixtures/mapas/2026-12-08-seg.txt` com
+   o parser do `radio-core` e monta a fila do dia (06:00–08:00).
+5. Explora os **Spaces** (abas Vinhetas / Comerciais / Efeitos /
    Hora certa): cada botão adiciona o item à fila sem parar o ar.
+   Cada botão tem volume próprio e pode ser marcado como loop.
 6. Vê os **Blocos Executados** (o que já foi ao ar, com origem) e usa a
    **busca de pastas** para encontrar uma pasta por nome ou código.
 7. **Regista um áudio de teste** com o Registrar (ver
@@ -308,7 +312,172 @@ fora do MVP. Ver `docs/REGISTRAR.md`.
 
 ---
 
-## 7. O que não foi verificado neste scaffold
+## 8. Barra de ferramentas, Spaces, layout e reinício suave
+
+### 8.1 Barra de ferramentas
+
+Fixa no topo: Tocar, Pausar/Retomar, Pular, Parar, Carregar mapa,
+Limpar fila, Ligar/Desligar áudio, Gravar mix, Render offline,
+Registar execução, Reiniciar interface, Gestor, Travar layout e Repor
+layout. São as mesmas ações que já existiam espalhadas pelos painéis.
+
+### 8.2 Spaces (botoneira de acesso rápido)
+
+Painel de botões por abas. Cada botão tem:
+
+- **Volume próprio (0–100%)** — vale quando o botão é disparado; se o
+  áudio desse botão estiver no ar, o volume aplica-se já (o motor guarda
+  um ganho por item; ver `motor_definir_volume_atual` / `..._fila`).
+- **Loop** — o botão em loop repete o áudio até o operador o parar ou
+  pular (o motor repõe o item no início; conta uma só execução no log).
+  Trilhas entram em loop por omissão quando o atalho vem do Gestor.
+
+Os botões dos Spaces e os seus volumes/loops guardam-se nas
+preferências de layout (`playit-layout-v1`, ver §8.4).
+
+### 8.3 Fila de execução
+
+- **Já executados** em cima, com o número visível configurável (0–20,
+  omissão 5) — vem do log do motor.
+- **A seguir**, só até N horas no futuro a partir do item atual
+  (1–24 h, omissão 6 h).
+- **Reordenar**: setas ↑/↓ em cada linha, ou arrastar a linha. A ordem
+  passa a valer no motor (`motor_mover_fila`); sem backend, só vale
+  nesta tela (modo de exemplo). Com o layout travado, reordenar fica
+  desabilitado.
+- **“Voltar ao agora”**: quando o operador rola a fila para longe do
+  item atual, aparece um botão flutuante que rola de volta ao item em
+  execução.
+
+### 8.4 Layout personalizável (e travável)
+
+Cada painel (No Ar, Fila, Spaces, Blocos Executados, Pastas, Gestor,
+Áudio e testes) pode ser **movido** (↑/↓) e **escondido** (✕) com os
+controlos no topo do painel. **“Travar layout”** na barra de
+ferramentas desabilita mover/ocultar — é a trava para depois de
+“arrumar a casa”. **“Repor layout”** repõe a ordem e a visibilidade
+originais (não repõe volumes, loops nem atalhos dos Spaces).
+
+Onde fica guardado:
+
+- `localStorage` do WebView, chave `playit-layout-v1` (sempre);
+- ficheiro `playit-layout.json` na pasta de configuração da app
+  (Linux: `~/.config/play-it/`; Windows:
+  `%APPDATA%\play-it\`) — espelho do `localStorage`, gerido pelos
+  comandos `ler_config_layout` / `guardar_config_layout`. Se o ficheiro
+  faltar ou estiver corrompido, o `localStorage` manda.
+
+### 8.5 Reiniciar a interface sem parar a grade
+
+O botão **“Reiniciar interface”** re-lê o estado do motor, o log, o
+mapa (pré-visualização) e as pastas — **sem** parar o áudio, sem
+limpar a fila e sem tocar no item no ar. É um reinício suave da UI:
+o motor e a thread de áudio sobrevivem. (Não é um reinício do
+processo: a janela Tauri não é recarregada.)
+
+## 9. Gestor — cadastro de pastas de trabalho
+
+O Gestor é o painel de registo das pastas do acervo, dentro do
+Play It! (não é um executável à parte). Fica como painel na tela
+inicial; o botão **“Gestor”** na barra de ferramentas mostra-o ou
+esconde-o.
+
+### 9.1 Registar uma pasta
+
+1. Escreva o **título** (ex.: “Vinhetas de Verão”).
+2. O **código** é sugerido a partir do título e pode ser editado
+   (campo “Registrar”). Validação: 1–10 caracteres, só `A–Z0–9`, sem
+   colidir com os reservados `VH` / `VHC` / `HC` / `TEMP` nem com
+   códigos de pastas existentes.
+3. Escreva o **diretório** (ex.: `C:\Radio\Vinhetas\Verao` ou
+   `~/Radio/Vinhetas/Verao`). Não há seletor de pasta nativo nesta
+   versão — o caminho escreve-se à mão.
+4. Escolha a **categoria** e, se quiser, um **ícone**.
+
+Categorias e comportamento no ar:
+
+| Categoria | Comportamento |
+|---|---|
+| Músicas | Sorteio da pasta na grade e no mapa. |
+| Comerciais | Ficheiros registados por código numérico; vão ao ar pelo mapa. |
+| Textos | Só `.txt`/`.rtf` — leitura ao vivo, sem áudio. |
+| Vinhetas | Sorteio com rodízio (evita repetição). |
+| Trilhas | Fica em loop até o operador parar; o botão dos Spaces entra em loop. |
+| Locuções | Locuções gravadas; no motor, por agora, comporta-se como música (sorteio). |
+| Hora certa | Procura o ficheiro `HHMM.mp3` da hora atual. |
+| Temperatura | Ficheiros por temperatura (ex.: `235.mp3`); precisa de sensor externo — **ainda não ligado**. |
+| Pausa | Insere uma pausa no bloco, sem áudio. Sem ação no motor, por agora. |
+| Comando | Guarda uma linha de comando (ex.: `SAT ON`). Execução **ainda não implementada**. |
+
+Não há categorias personalizadas: as categorias são estas dez.
+
+### 9.2 Ícones
+
+Os ícones vêm da pasta `Icones` dentro da pasta base da rádio
+(`<pasta base>/Icones/*.png|*.ico|*.svg|*.jpg`). Se a pasta não
+existir, o Gestor mostra como a criar. O ícone fica guardado no
+cadastro da pasta (`pastas.json`, campo `icone`).
+
+### 9.3 Editar e remover
+
+- **Editar** carrega a pasta no formulário; guardar atualiza o cadastro.
+- **Remover só remove o cadastro** — os ficheiros no disco ficam
+  intactos (o Gestor avisa disto antes de remover).
+
+### 9.4 Atalho para o Spaces num só passo
+
+No fim de cada linha da lista há o botão **“→ Spaces”**: cria logo um
+botão na aba **Pastas** do painel Spaces, que sorteia um ficheiro da
+pasta quando disparado — **sem reiniciar o programa**. Pastas de
+trilha criam o botão já em loop. O atalho fica guardado nas
+preferências de layout.
+
+### 9.5 Quem pode mexer nas pastas
+
+Só operadores com papel de **administrador** criam, editam ou removem
+pastas. O login de operadores com papéis ainda não está ligado à UI —
+por agora, o Gestor tem um interruptor provisório (“Estou a operar
+como administrador”) e o flag `admin` fica guardado no layout
+(`playit-layout-v1`). Quando o login existir, este flag passa a vir do
+login e o interruptor desaparece.
+
+### 9.6 Onde fica guardado (e a relação com o Make It!)
+
+`pastas.json` na pasta base da rádio — **o mesmo ficheiro que o
+Make It! lê e escreve** (aba “Cadastro de pastas”). Os dois leem o
+mesmo cadastro. Duas ressalvas:
+
+- Os campos extra do Gestor (`icone`, `comando`) e as categorias novas
+  (`locucao`, `pausa`, `comando`) ainda não são conhecidos pelo
+  Make It!: ele lê o ficheiro sem quebrar, mas se voltar a guardá-lo,
+  os campos `icone`/`comando` perdem-se e as três categorias aparecem
+  sem rótulo. A extensão do Make It! para estes campos é uma pendência
+  (ver §10).
+- Sem backend (modo de exemplo), o Gestor trabalha sobre as pastas de
+  exemplo e guarda só em `localStorage` — nada é escrito em disco.
+
+## 10. O que ficou pendente (desta fatia)
+
+- **Temperatura (sensor externo):** a categoria existe no Gestor, mas
+  não há leitura de sensor — o ficheiro de temperatura não é escolhido
+  sozinho.
+  não há leitura de sensor — o ficheiro de temperatura não é escolhido
+  sozinho.
+- **Comando:** a linha fica guardada no cadastro; o Play It! ainda não
+  a executa (sem disparo de rede/relé).
+- **Pausa:** a categoria existe; o motor ainda não insere pausas
+  programadas a partir dela.
+- **Locução:** sem tipo próprio no motor — comporta-se como música.
+- **Make It!:** alargar os tipos de pasta e os campos `icone`/`comando`
+  na aba “Cadastro de pastas”, para o `pastas.json` não perder dados
+  quando é guardado lá.
+- **Seletor de diretório nativo:** o caminho da pasta escreve-se à mão;
+  falta o diálogo de escolha de pasta (plugin de diálogo do Tauri).
+- **`cargo test` do `src-tauri` neste VM:** não liga por falta do
+  runtime `webkit2gtk-4.1` (ver §11). `cargo check`, `cargo clippy` e
+  `cargo fmt` passam; os testes do `radio-core` passam.
+
+## 11. O que não foi verificado
 
 Honestidade sobre o que foi e não foi testado, para ninguém afirmar o
 contrário:
@@ -316,13 +485,16 @@ contrário:
 - ✅ **Verificado:** `npm install` + `npm run build` (`tsc` + `vite build`)
   passam nesta máquina (Node v24.22.1, 08/12/2026). Áudios de teste
   gerados com FFmpeg 8.1.2 e confirmados com `ffprobe` (2,000000 s cada).
-- ❌ **Não verificado — `cargo check` / `cargo test` do `src-tauri`:**
-  não há Rust instalado nesta máquina (`cargo: command not found`) e o
-  `radio-core` ainda não existe no GitHub (verificado em 08/12/2026).
-  Os comandos Tauri estão escritos contra o contrato (nomes exatos) com
-  as assunções A1–A8 documentadas em `src-tauri/src/lib.rs` — o primeiro
-  `cargo check` depois de o core existir vai confirmar ou corrigir essas
-  assunções.
+- ✅ **Verificado (08/12/2026):** `cargo check --all-targets`,
+  `cargo clippy --all-targets -- -D warnings` e `cargo fmt --check` do
+  `src-tauri` passam; `cargo test` do `radio-core` passa (54 testes,
+  incluindo ganho por item, loop e reordenação da fila).
+- ❌ **Não verificado — `cargo test` do `src-tauri` neste VM:** os
+  testes compilam (`cargo check --all-targets` passa) mas não ligam —
+  falta o runtime `libwebkit2gtk-4.1` (nem sequer existe
+  `libwebkit2gtk-4.1.so` no sistema) e o `apt` não tem os pacotes. No
+  CI (GitHub Actions, com as dependências instaladas) os testes devem
+  correr; aqui, ficam por correr até o ambiente ter as dependências.
 - ❌ **Não verificado — `npm run tauri dev` / janela real:** depende do
   ponto anterior (Rust + core).
 - ❌ **Não verificado — build Tauri (`.msi` / `.deb` / `.AppImage`):**
@@ -332,3 +504,155 @@ contrário:
   real (esta máquina é Linux).
 - ❌ **Não verificado — motor de áudio:** é o Prompt 2; `audio.rs` é só
   o trait/esqueleto, sem nenhuma chamada a `cpal`/`symphonia`.
+
+---
+
+## 12. Temas — claro por omissão, personalizável (Material Design 3)
+
+A pele da suíte segue o **Material Design 3** (Material You, do
+Google — diretrizes em <https://m3.material.io>): papéis de cor,
+escala tipográfica, formas consistentes e componentes Material. A
+lógica de playout continua a do estudo de automação — só a pele é
+Material.
+
+### 12.1 O que mudou (08/12/2026)
+
+O tema escuro deixou de ser o padrão. O Play It! arranca no **tema
+claro** Material (surface `#F2F3F5`, surface-container `#FFFFFF`,
+outline `#D9DEE3` de 1 px, on-surface `#1A1D21`), com tipografia de
+sistema em base de 13 px, números tabulares em tempos e relógio,
+relógio de 26 px em negrito no topo e rótulos de painel de 11 px em
+caixa alta. O redesenho segue o estudo visual dos programas de
+automação (`~/workspace/research_notes/visuais-automacao-radio-20261208-2015/report.md`,
+§3): uma só tela densa, No Ar e Próximo sempre no topo, fila como a
+maior área (≥ 45% da altura), Blocos Executados adjacente à fila e
+botoneira de botões quadrados coloridos por categoria — agora com
+cards de 12 px, elevação suave, botões em pill e ícones estilo
+Material Symbols.
+
+### 12.2 Tokens de cor (papéis Material) — para reutilizar na suíte
+
+Os papéis abaixo são o contrato visual da suíte: os outros módulos
+(Make It!, Record It!) devem usar os mesmos papéis e valores, para a
+suíte parecer uma só família. Código: `src/lib/tema.ts`
+(`TEMAS_EMBUTIDOS`, `TemaCores`); o CSS lê os papéis como variáveis
+`--md-primary`, `--md-surface`, … (com variáveis de compatibilidade
+`--fundo`, `--fundo-painel`, …).
+
+| Papel | Claro | Escuro | Estúdio | Alto contraste | Uso |
+|---|---|---|---|---|---|
+| `primary` | `#2563EB` | `#8AB4F8` | `#38BDF8` | `#0033CC` | Destaque, seleção, foco, botões filled |
+| `on-primary` | `#FFFFFF` | `#003A6B` | `#082F49` | `#FFFFFF` | Texto/ícone sobre o primary |
+| `primary-container` | `#DBEAFE` | `#1D4ED8` | `#0C4A6E` | `#DBEAFE` | Fundo tonal (abas ativas) |
+| `on-primary-container` | `#1E3A8A` | `#DBEAFE` | `#E0F2FE` | `#002080` | Texto sobre o container |
+| `secondary` | `#475569` | `#94A3B8` | `#7DD3FC` | `#333333` | Elementos secundários |
+| `tertiary` | `#15803D` | `#4ADE80` | `#34D399` | `#006600` | Tocando / próximo / ok (verde) |
+| `surface` | `#F2F3F5` | `#101214` | `#0E1622` | `#FFFFFF` | Fundo da aplicação |
+| `surface-container` | `#FFFFFF` | `#171A1D` | `#16222F` | `#FFFFFF` | Fundo dos painéis (cards) |
+| `surface-variant` | `#E8EAED` | `#1E2226` | `#1B2A3A` | `#F2F2F2` | Inputs, botões, barras |
+| `on-surface` | `#1A1D21` | `#E8EAED` | `#E6EDF3` | `#000000` | Texto principal |
+| `on-surface-variant` | `#5A636C` | `#9AA0A6` | `#93A5B5` | `#333333` | Texto secundário |
+| `outline` | `#D9DEE3` | `#2C3136` | `#2A3B4D` | `#000000` | Bordas e divisores (1 px) |
+| `error` | `#DC2626` | `#F87171` | `#F87171` | `#CC0000` | “No ar” / erro — só para isto |
+
+O vermelho (error) fica reservado a “no ar”/erro e o verde
+(tertiary) a tocando/próximo/ok; o primary azul só marca seleção,
+foco e ações — nada de roxo/azul neon em tudo, nada de gradientes
+chamativos.
+
+**Tipografia (escala Material, fonte de sistema):** relógio =
+display (26 px, bold, tabular); título no ar = title large (17 px,
+bold); rótulos de painel = label large (11 px, caixa alta); corpo =
+body medium (13 px); botões = label large (500).
+
+**Formas (uma escala, em toda a suíte):** listas densas 4 px,
+chips/inputs/botões pequenos 8 px, cards/painéis 12 px, botões de
+ação em pill (999 px). Elevação suave (`--elevacao-1` nos cards,
+`--elevacao-3` no FAB) — nunca sombras pesadas.
+
+**Componentes Material:** botões filled (primário), outlined e
+text; chips de tipo; abas tonais (ativa = primary-container);
+sliders e switches com o primary; FAB estendido (“Voltar ao agora”,
+com ícone + texto). Ícones no estilo Material Symbols, como SVG
+inline em `src/components/Icone.tsx` (play, pause, skip, stop,
+loop, lock, lock-open, refresh, close, up, down, folder, settings,
+volume, search, check, arrow-right) — sem emojis, sem fonte de
+ícones externa, sem dependência de rede.
+
+### 12.3 Temas embutidos e personalizar cores
+
+O seletor **“Tema”** na barra de ferramentas troca o tema logo, sem
+recarregar:
+
+| Tema | Quando usar |
+|---|---|
+| **Claro** (omissão) | O padrão — luz de estúdio, monitores antigos. |
+| **Escuro** | Esquema escuro Material, para estúdio com pouca luz. |
+| **Estúdio** | Escuro azulado, pensado para o monitor do ar. |
+| **Alto contraste** | Texto preto sobre branco, bordas pretas. |
+| **Personalizado** | As cores escolhidas pelo operador (abaixo). |
+
+O botão **“Personalizar cores”** (ao lado do seletor, na barra de
+ferramentas) abre o painel de cores, que expõe os **papéis Material**
+(primary, primary-container, secondary, tertiary, surface,
+surface-container, on-surface, on-surface-variant, outline, error)
+— não cores avulsas sem nome. Cada mudança aplica-se **logo** à
+tela (o tema passa a “Personalizado”) e o painel mostra uma
+pré-visualização com um exemplo de painel, de destaque, de aba ativa
+e do selo NO AR. `on-primary` e `on-primary-container` derivam-se do
+primary pelo contraste (luminância). **“Repor padrões”** volta às
+cores do tema claro. **“Concluir”** fecha o painel — as cores já
+estão guardadas.
+
+### 12.4 Onde fica guardado
+
+O tema viaja **junto às preferências de layout** — não há ficheiro
+próprio de tema:
+
+- `localStorage` do WebView, chave `playit-layout-v1` (campo `tema`
+  + campo `temaPersonalizado`), sempre;
+- ficheiro `playit-layout.json` na pasta de configuração da app
+  (Linux: `~/.config/play-it/`; Windows: `%APPDATA%\play-it\`) —
+  espelho do `localStorage`, gerido pelos comandos
+  `ler_config_layout` / `guardar_config_layout` (os mesmos do layout;
+  não foi preciso mexer no Rust).
+
+Código: `src/lib/tema.ts` (temas embutidos, validação das cores,
+`aplicarTema()` que escreve as variáveis CSS no `<html>`) e
+`src/components/SeletorTema.tsx` (o painel de cores). Todo o
+`src/styles.css` lê só variáveis CSS — por isso a troca é imediata.
+“Repor layout” repõe ordem e visibilidade dos painéis, mas **não**
+mexe no tema.
+
+### 12.5 Cores por tipo e estados na fila
+
+Cada linha da fila tem **faixa lateral de 4 px + chip com o código do
+tipo** — nunca só cor, e o tipo repete-se sempre em texto:
+
+| Tipo | Chip | Cor |
+|---|---|---|
+| Música | MUS | Âmbar `#D97706` |
+| Comercial | COM | Verde `#15803D` |
+| Vinheta | VIN | Azul `#2563EB` |
+| Trilha | TRI | Laranja `#EA580C` |
+| Hora certa | HC | Cinza-azulado `#475569` |
+| Temperatura | TEMP | Ciano `#0891B2` |
+| Texto | TXT | Violeta `#7C3AED` |
+| Pausa / comando | PAU / CMD | Cinza `#6B7280` |
+
+A legenda fica sempre visível no rodapé da fila. Estados (por cima
+do tipo): item no ar com selo vermelho **NO AR**; próximo com borda
+verde grossa + selo **PROX**; já tocado em cinzento; item com erro
+com texto vermelho riscado + **✕**. O No Ar mostra decorrido,
+restante, **hora de fim**, barra de progresso, VU L/R simples e o
+próximo explícito (título + duração).
+
+### 12.6 Pendências do redesenho
+
+- **VU real:** o VU L/R do No Ar é indicativo (anima quando está a
+  tocar) — o motor ainda não expõe nível real por canal.
+- **Hora de fim no modo de exemplo:** calculada a partir dos tempos
+  simulados; com backend, usa o restante real do motor.
+- **Erro na fila:** o estado de erro (riscado + ✕) existe na UI, mas
+  o motor ainda não assinala ficheiros em falta item a item — fica
+  por ligar quando o motor expuser esse estado.
