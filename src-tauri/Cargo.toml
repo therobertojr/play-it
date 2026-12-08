@@ -1,0 +1,26 @@
+[package]
+name = "play-it"
+version = "0.1.0"
+description = "Play It! — Automação/playout de rádio 24/7 (Tauri 2 + radio-core)"
+authors = ["Roberto"]
+edition = "2021"
+license = "MIT"
+
+# Dependências de build (ver build.rs)
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Núcleo de rádio (crate pura, sem Tauri). O radio-core está a ser
+# construído em paralelo em https://github.com/therobertojr/radio-core
+# (branch main). Enquanto os 4 repos não estiverem publicados, ver o
+# README (secção "radio-core local por path") para usar a cópia local.
+radio-core = { git = "https://github.com/therobertojr/radio-core", branch = "main" }
+
+[profile.release]
+lto = true
+codegen-units = 1
