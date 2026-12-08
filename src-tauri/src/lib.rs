@@ -24,7 +24,7 @@ use radio_core::{
     EngineConfig, EstadoMotor, FsFileStore, Pastas, PlayoutEngine, QueueItemKind, QueueOrigin,
     RegistroCodigos, RelogioSistema, Resolver,
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 pub mod audio;
 pub mod registrar;
@@ -40,6 +40,9 @@ pub struct EstadoApp {
     registro: Mutex<RegistroCodigos>,
     pasta_base: Mutex<Option<PathBuf>>,
     audio: Mutex<RuntimeAudio>,
+    /// Cadastro de pastas do Gestor (`pastas.json` na pasta base),
+    /// partilhado com o Make It! — ver `listar_pastas`.
+    registro_pastas: Mutex<Option<Vec<PastaRegistada>>>,
 }
 
 impl EstadoApp {
@@ -55,6 +58,7 @@ impl EstadoApp {
             registro: Mutex::new(RegistroCodigos::padrao()),
             pasta_base: Mutex::new(None),
             audio: Mutex::new(RuntimeAudio::novo()),
+            registro_pastas: Mutex::new(None),
         }
     }
 
@@ -106,6 +110,95 @@ fn origem_para_origin(origem: &str) -> QueueOrigin {
         "sorteio" => QueueOrigin::Sorteio,
         "emergencia" | "emergência" => QueueOrigin::Emergencia,
         _ => QueueOrigin::Programado,
+    }
+}
+
+/// Uma pasta de trabalho registada no Gestor (e no Make It!).
+///
+/// Formato de `pastas.json` na pasta base — o mesmo que o Make It! lê
+/// e escreve. `icone` e `comando` são opcionais e ignorados pelo
+/// Make It! (que ainda não os conhece): se o Make It! voltar a guardar
+/// o ficheiro, esses dois campos perdem-se — ver `docs/EXECUCAO.md`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PastaRegistada {
+    pub codigo: String,
+    pub nome: String,
+    pub caminho: String,
+    pub tipo: String,
+    #[serde(default)]
+    pub icone: Option<String>,
+    #[serde(default)]
+    pub comando: Option<String>,
+}
+
+fn caminho_pastas_json(base: &Path) -> PathBuf {
+    base.join("pastas.json")
+}
+
+/// As 6 pastas padrão da rádio, quando não há `pastas.json`.
+fn pastas_padrao(pasta_base: &Path) -> Vec<PastaRegistada> {
+    let base = pasta_base.to_string_lossy().to_string();
+    vec![
+        PastaRegistada {
+            codigo: "MUS_FM".into(),
+            nome: "Músicas FM".into(),
+            caminho: format!("{base}/Musicas"),
+            tipo: "musica".into(),
+            icone: None,
+            comando: None,
+        },
+        PastaRegistada {
+            codigo: "VIN".into(),
+            nome: "Vinhetas".into(),
+            caminho: format!("{base}/Vinhetas"),
+            tipo: "vinheta".into(),
+            icone: None,
+            comando: None,
+        },
+        PastaRegistada {
+            codigo: "COM".into(),
+            nome: "Comerciais".into(),
+            caminho: format!("{base}/Comerciais"),
+            tipo: "comercial".into(),
+            icone: None,
+            comando: None,
+        },
+        PastaRegistada {
+            codigo: "TRI".into(),
+            nome: "Trilhas".into(),
+            caminho: format!("{base}/Trilhas"),
+            tipo: "trilha".into(),
+            icone: None,
+            comando: None,
+        },
+        PastaRegistada {
+            codigo: "HC".into(),
+            nome: "Hora certa".into(),
+            caminho: format!("{base}/HoraCerta"),
+            tipo: "hora_certa".into(),
+            icone: None,
+            comando: None,
+        },
+        PastaRegistada {
+            codigo: "TXT".into(),
+            nome: "Textos ao vivo".into(),
+            caminho: format!("{base}/Textos"),
+            tipo: "texto".into(),
+            icone: None,
+            comando: None,
+        },
+    ]
+}
+
+fn ler_pastas_json(base: &Path) -> Result<Vec<PastaRegistada>, String> {
+    let caminho = caminho_pastas_json(base);
+    if caminho.exists() {
+        let texto = std::fs::read_to_string(&caminho)
+            .map_err(|e| format!("Não foi possível ler {}: {e}", caminho.display()))?;
+        serde_json::from_str(&texto)
+            .map_err(|e| format!("pastas.json inválido em {}: {e}", caminho.display()))
+    } else {
+        Ok(pastas_padrao(base))
     }
 }
 
@@ -169,7 +262,10 @@ fn motor_carregar_mapa(
         *r = registro;
     }
     if let Ok(mut b) = estado.pasta_base.lock() {
-        *b = Some(base);
+        *b = Some(base.clone());
+    }
+    if let Ok(mut rp) = estado.registro_pastas.lock() {
+        *rp = ler_pastas_json(&base).ok();
     }
     Ok((estado.estado_motor()?, avisos))
 }
@@ -281,7 +377,12 @@ fn motor_adicionar_manual(
 /// carregados, e insere o item a seguir ao item atual, sem parar
 /// o ar. Um único caminho canónico por ação (guia §3.2).
 #[tauri::command]
-fn motor_botoneria(estado: State<EstadoApp>, codigo: String) -> Result<EstadoMotor, String> {
+fn motor_botoneria(
+    estado: State<EstadoApp>,
+    codigo: String,
+    volume: Option<f64>,
+    repetir: Option<bool>,
+) -> Result<EstadoMotor, String> {
     let (pastas, registro) = {
         let p = estado
             .pastas
@@ -346,8 +447,307 @@ fn motor_botoneria(estado: State<EstadoApp>, codigo: String) -> Result<EstadoMot
         .motor
         .lock()
         .map_err(|e| format!("Motor bloqueado: {e}"))?;
-    motor.adicionar_urgente(kind, codigo, caminho, QueueOrigin::Manual);
+    let ganho = volume.map(|v| (v / 100.0) as f32).unwrap_or(1.0);
+    motor.adicionar_urgente_com_opcoes(
+        kind,
+        codigo,
+        caminho,
+        QueueOrigin::Manual,
+        ganho,
+        repetir.unwrap_or(false),
+    );
     Ok(motor.estado())
+}
+
+/// Reordena a fila do motor (`de` → `para`, 0 = próximo a ir ao ar).
+/// O item no ar não se move. Devolve o estado atualizado.
+#[tauri::command]
+fn motor_mover_fila(
+    estado: State<EstadoApp>,
+    de: usize,
+    para: usize,
+) -> Result<EstadoMotor, String> {
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    if !motor.mover_na_fila(de, para) {
+        return Err(format!("Não foi possível mover o item {de} para {para}"));
+    }
+    Ok(motor.estado())
+}
+
+/// Volume (0–100) do item no ar, aplicado já — sem esperar pelo fim.
+#[tauri::command]
+fn motor_definir_volume_atual(
+    estado: State<EstadoApp>,
+    volume: f64,
+) -> Result<EstadoMotor, String> {
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.definir_ganho_atual((volume / 100.0) as f32);
+    Ok(motor.estado())
+}
+
+/// Volume (0–100) de um item da fila, por índice (0 = próximo).
+#[tauri::command]
+fn motor_definir_volume_fila(
+    estado: State<EstadoApp>,
+    indice: usize,
+    volume: f64,
+) -> Result<EstadoMotor, String> {
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.definir_ganho_na_fila(indice, (volume / 100.0) as f32);
+    Ok(motor.estado())
+}
+
+/// Liga/desliga o loop do item no ar.
+#[tauri::command]
+fn motor_definir_repetir_atual(
+    estado: State<EstadoApp>,
+    repetir: bool,
+) -> Result<EstadoMotor, String> {
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.definir_repetir_atual(repetir);
+    Ok(motor.estado())
+}
+
+/// Liga/desliga o loop de um item da fila, por índice (0 = próximo).
+#[tauri::command]
+fn motor_definir_repetir_fila(
+    estado: State<EstadoApp>,
+    indice: usize,
+    repetir: bool,
+) -> Result<EstadoMotor, String> {
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.definir_repetir_na_fila(indice, repetir);
+    Ok(motor.estado())
+}
+
+/// Dispara uma pasta registada no Gestor (atalho do Spaces criado a
+/// partir de uma pasta): sorteia um ficheiro da pasta e insere-o a
+/// seguir ao item atual, sem parar o ar. `tipo` decide o que fazer:
+/// vinheta/música/comercial sorteiam; trilha sorteia e entra em loop
+/// quando `repetir` é verdadeiro; hora certa procura o ficheiro da
+/// hora atual (`HHMM.mp3`); texto, pausa e comando não têm áudio —
+/// devolvem erro explicativo. Não precisa de reiniciar nada.
+#[tauri::command]
+fn motor_disparar_pasta(
+    estado: State<EstadoApp>,
+    codigo: String,
+    volume: f64,
+    repetir: bool,
+) -> Result<EstadoMotor, String> {
+    let pasta = {
+        let rp = estado
+            .registro_pastas
+            .lock()
+            .map_err(|e| format!("Pastas bloqueadas: {e}"))?;
+        rp.as_ref()
+            .and_then(|lista| lista.iter().find(|p| p.codigo == codigo).cloned())
+            .ok_or_else(|| {
+                format!(
+                    "Pasta \"{codigo}\" sem registo no Gestor — carregue primeiro o mapa do dia"
+                )
+            })?
+    };
+    match pasta.tipo.as_str() {
+        "texto" => {
+            return Err(format!(
+                "A pasta \"{}\" é de textos ao vivo, sem áudio para disparar",
+                pasta.nome
+            ));
+        }
+        "pausa" => {
+            return Err("A pasta é do tipo pausa — não tem áudio para disparar".to_string());
+        }
+        "comando" => {
+            return Err(format!(
+                "A pasta \"{}\" é do tipo comando ({}); comandos ainda não são executados pelo Play It! — ver docs/EXECUCAO.md",
+                pasta.nome,
+                pasta.comando.as_deref().unwrap_or("")
+            ));
+        }
+        _ => {}
+    }
+    let dir = PathBuf::from(&pasta.caminho);
+    let entradas = std::fs::read_dir(&dir)
+        .map_err(|e| format!("Não foi possível ler a pasta \"{}\": {e}", pasta.caminho))?;
+    let mut ficheiros: Vec<PathBuf> = entradas
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|c| {
+            c.extension()
+                .map(|e| {
+                    matches!(
+                        e.to_string_lossy().to_lowercase().as_str(),
+                        "mp3" | "wav" | "ogg" | "opus" | "m4a" | "flac"
+                    )
+                })
+                .unwrap_or(false)
+        })
+        .collect();
+    ficheiros.sort();
+    if ficheiros.is_empty() {
+        return Err(format!(
+            "A pasta \"{}\" está vazia (sem áudios)",
+            pasta.nome
+        ));
+    }
+    let escolhido = if pasta.tipo == "hora_certa" {
+        // Hora atual (HHMM); se não houver, o ficheiro mais próximo.
+        let agora = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let minutos = (agora / 60).saturating_sub(180 * 60); // UTC-3
+        let hhmm = format!("{:02}{:02}", (minutos / 60) % 24, minutos % 60);
+        ficheiros
+            .iter()
+            .find(|c| {
+                c.file_stem()
+                    .map(|s| s.to_string_lossy().starts_with(&hhmm))
+                    .unwrap_or(false)
+            })
+            .cloned()
+            .unwrap_or_else(|| ficheiros[0].clone())
+    } else {
+        let semente = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as usize)
+            .unwrap_or(0);
+        ficheiros.remove(semente % ficheiros.len())
+    };
+    let kind = tipo_para_kind(match pasta.tipo.as_str() {
+        "locucao" => "musica", // Locução ainda não tem tipo próprio no motor — ver docs.
+        outro => outro,
+    })?;
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.adicionar_urgente_com_opcoes(
+        kind,
+        format!(
+            "{} — {}",
+            pasta.nome,
+            escolhido
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        ),
+        Some(escolhido),
+        QueueOrigin::Manual,
+        (volume / 100.0) as f32,
+        repetir || pasta.tipo == "trilha",
+    );
+    Ok(motor.estado())
+}
+
+// ─── Comandos Tauri: Gestor (pastas.json + ícones + layout) ───────────
+
+/// Lista as pastas registadas (`pastas.json` na pasta base; sem
+/// ficheiro, devolve as 6 pastas padrão). Também alimenta o registo
+/// em memória usado por `motor_disparar_pasta`.
+#[tauri::command]
+fn listar_pastas(
+    estado: State<EstadoApp>,
+    pasta_base: String,
+) -> Result<Vec<PastaRegistada>, String> {
+    let base = PathBuf::from(&pasta_base);
+    let pastas = ler_pastas_json(&base)?;
+    if let Ok(mut rp) = estado.registro_pastas.lock() {
+        *rp = Some(pastas.clone());
+    }
+    Ok(pastas)
+}
+
+/// Guarda as pastas registadas em `pastas.json` na pasta base — o
+/// mesmo ficheiro que o Make It! lê. Remover aqui só remove o
+/// cadastro; os ficheiros no disco ficam intactos.
+#[tauri::command]
+fn guardar_pastas(
+    estado: State<EstadoApp>,
+    pasta_base: String,
+    pastas: Vec<PastaRegistada>,
+) -> Result<(), String> {
+    let base = PathBuf::from(&pasta_base);
+    let caminho = caminho_pastas_json(&base);
+    let json = serde_json::to_string_pretty(&pastas)
+        .map_err(|e| format!("Não foi possível serializar as pastas: {e}"))?;
+    std::fs::write(&caminho, json)
+        .map_err(|e| format!("Não foi possível escrever {}: {e}", caminho.display()))?;
+    if let Ok(mut rp) = estado.registro_pastas.lock() {
+        *rp = Some(pastas);
+    }
+    Ok(())
+}
+
+/// Nomes dos ícones disponíveis na pasta `Icones` da pasta base
+/// (`<pasta base>/Icones/*.png|*.ico|*.svg|*.jpg`). Sem a pasta,
+/// devolve lista vazia — o Gestor explica como a criar.
+#[tauri::command]
+fn listar_icones(pasta_base: String) -> Result<Vec<String>, String> {
+    let dir = PathBuf::from(&pasta_base).join("Icones");
+    let Ok(entradas) = std::fs::read_dir(&dir) else {
+        return Ok(Vec::new());
+    };
+    let mut icones: Vec<String> = entradas
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let nome = e.file_name().to_string_lossy().to_string();
+            let ext = nome.rsplit('.').next().unwrap_or("").to_lowercase();
+            matches!(
+                ext.as_str(),
+                "png" | "ico" | "icns" | "svg" | "jpg" | "jpeg"
+            )
+            .then_some(nome)
+        })
+        .collect();
+    icones.sort();
+    Ok(icones)
+}
+
+/// Lê o layout/preferências guardado (`playit-layout.json` na pasta
+/// de configuração da app). Sem ficheiro, devolve `null` e a UI usa
+/// o `localStorage` / os valores por omissão.
+#[tauri::command]
+fn ler_config_layout(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Sem pasta de configuração: {e}"))?;
+    let caminho = dir.join("playit-layout.json");
+    match std::fs::read_to_string(&caminho) {
+        Ok(conteudo) => Ok(Some(conteudo)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Não foi possível ler {}: {e}", caminho.display())),
+    }
+}
+
+/// Guarda o layout/preferências (`playit-layout.json` na pasta de
+/// configuração da app). A UI guarda sempre também em `localStorage`.
+#[tauri::command]
+fn guardar_config_layout(app: tauri::AppHandle, conteudo: String) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("Sem pasta de configuração: {e}"))?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Não foi possível criar {}: {e}", dir.display()))?;
+    let caminho = dir.join("playit-layout.json");
+    std::fs::write(&caminho, conteudo)
+        .map_err(|e| format!("Não foi possível escrever {}: {e}", caminho.display()))
 }
 
 // ─── Comandos Tauri: áudio ──────────────────────────────────────────────
@@ -499,6 +899,17 @@ pub fn run() {
             motor_limpar_fila,
             motor_adicionar_manual,
             motor_botoneria,
+            motor_mover_fila,
+            motor_definir_volume_atual,
+            motor_definir_volume_fila,
+            motor_definir_repetir_atual,
+            motor_definir_repetir_fila,
+            motor_disparar_pasta,
+            listar_pastas,
+            guardar_pastas,
+            listar_icones,
+            ler_config_layout,
+            guardar_config_layout,
             motor_iniciar_audio,
             motor_parar_audio,
             motor_dispositivos,
