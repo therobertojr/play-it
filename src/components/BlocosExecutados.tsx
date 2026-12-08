@@ -1,9 +1,10 @@
 import { EXECUTADOS_EXEMPLO, type BlocoExecutado } from "../lib/exemplo";
+import { visualDoTipo } from "../lib/tema";
 
 /**
  * Blocos Executados — auditoria instantânea do que já foi ao ar,
  * com a origem de cada item (programado / manual / excluído),
- * igual ao Áudio Master (guia §2.3). É a base do relatório do Record It!.
+ * É a base do relatório do Record It!.
  *
  * Com backend, lê o log CSV do motor (`motor_log_csv`); sem ele,
  * mostra os blocos de exemplo.
@@ -82,26 +83,27 @@ export default function BlocosExecutados({
           Nada foi ao ar ainda — carregue o mapa do dia e toque.
         </p>
       ) : (
-        <ul className="lista">
-          {lista.map((item, indice) => (
-            <li key={`${item.hora}-${item.titulo}-${indice}`}>
-              <span className="hora">{item.hora}</span>
-              <span
-                className={`etiqueta etiqueta-${
-                  item.tipo === "hora_certa" ? "hora-certa" : item.tipo
-                }`}
-              >
-                {item.tipo === "hora_certa" ? "Hora certa" : item.tipo}
-              </span>
-              <span>
-                <b>{item.titulo}</b>
-                <br />
-                <small style={{ color: "var(--texto-fraco)" }}>
-                  Origem: {item.origem}
-                </small>
-              </span>
-            </li>
-          ))}
+        <ul className="lista lista-executados">
+          {lista.map((item, indice) => {
+            const visual = visualDoTipo(item.tipo);
+            const classe =
+              item.tipo === "hora_certa" ? "hora-certa" : item.tipo;
+            return (
+              <li key={`${item.hora}-${item.titulo}-${indice}`} className={`tipo-${item.tipo}`}>
+                <span className="hora">{item.hora}</span>
+                <span className={`etiqueta etiqueta-${classe}`} title={visual.rotulo}>
+                  {visual.codigo}
+                </span>
+                <span>
+                  <b>{item.titulo}</b>
+                  <br />
+                  <small style={{ color: "var(--texto-fraco)" }}>
+                    Origem: {item.origem}
+                  </small>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
     </section>
