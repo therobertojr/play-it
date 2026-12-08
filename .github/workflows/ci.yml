@@ -12,6 +12,7 @@ name: CI — Play It!
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
     branches: [main]
 
@@ -25,6 +26,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Autenticar acesso ao radio-core privado
+        run: git config --global url."https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/".insteadOf "https://github.com/"
 
       - name: Node 20
         uses: actions/setup-node@v4
@@ -72,3 +76,31 @@ jobs:
           name: play-it-${{ matrix.os }}
           path: src-tauri/target/release/bundle/
           if-no-files-found: error
+
+      # Numa tag v* (ex.: v0.1.0), publica o instalador desta app na
+      # Release do repositório. O workflow de release (release.yml)
+      # descarrega depois este .msi/.deb para montar o instalador
+      # unificado da suíte. Cada SO publica só o seu ficheiro.
+      - name: Publicar .msi na Release (tag, Windows)
+        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Play It! ${{ github.ref_name }}
+          body: |
+            Instaladores do Play It! ${{ github.ref_name }} (Windows e Linux).
+            Para instalar os 3 programas da suíte de uma só vez, use o instalador unificado na Release do Play It! (ver instalador/README.md).
+          files: src-tauri/target/release/bundle/msi/*.msi
+          fail_on_unmatched_files: true
+
+      - name: Publicar .deb na Release (tag, Linux)
+        if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Play It! ${{ github.ref_name }}
+          body: |
+            Instaladores do Play It! ${{ github.ref_name }} (Windows e Linux).
+            Para instalar os 3 programas da suíte de uma só vez, use o instalador unificado na Release do Play It! (ver instalador/README.md).
+          files: src-tauri/target/release/bundle/deb/*.deb
+          fail_on_unmatched_files: true
