@@ -75,12 +75,15 @@ Ficheiros em `src/`:
 | `App.tsx` | Tela inicial: relógio da emissora, grelha No Ar + fila + botoneira + Blocos Executados + pastas; estado local + chamadas à `api.ts` |
 | `styles.css` | Modo dark de estúdio por defeito (fundo escuro, vermelho “NO AR”, etiquetas por tipo) |
 | `components/NoAr.tsx` | Painel “No Ar” grande: faixa atual, tempos, próxima faixa, Pular / Registar execução |
-| `components/Fila.tsx` | Fila do dia, cronológica, cor por tipo (música, comercial, vinheta, hora certa, texto) |
-| `components/Botoneira.tsx` | QuickStart: abas por utilizador, botões com cor, canal e volume por botão (o volume/canal por botão chega com o motor) |
+| `components/Spaces.tsx` | Spaces (botoneira): abas, botões com cor, volume próprio e loop por botão |
+| `components/Toolbar.tsx` | Barra de ferramentas fixa no topo (todas as ações do operador) |
+| `components/Gestor.tsx` | Gestor: cadastro de pastas de trabalho, atalho para o Spaces |
+| `components/Fila.tsx` | Fila de execução: reordenar, já executados, futuro configurável, “Voltar ao agora” |
 | `components/BlocosExecutados.tsx` | Auditoria do que já foi ao ar, com origem (programado / manual / excluído) |
 | `components/Pastas.tsx` | Pastas registadas + busca instantânea por nome/código/tipo |
 | `lib/api.ts` | Chamadas `invoke` aos comandos Tauri; devolve `null` se o backend não responder |
-| `lib/exemplo.ts` | Dados de exemplo (fallback): mapa 06:00–08:00 do manual do Playlist Digital 5 |
+| `lib/layout.ts` | Preferências de layout e da grade (`localStorage` + `playit-layout.json`) |
+| `lib/exemplo.ts` | Dados de exemplo (fallback): mapa de exemplo 06:00–08:00 |
 
 **Princípio do fallback:** cada função de `api.ts` devolve `null` quando
 não está dentro do Tauri ou quando o `invoke` falha; o `App.tsx` usa
