@@ -3,13 +3,13 @@ import { BOTONEIRA_EXEMPLO } from "../lib/exemplo";
 
 /**
  * Botoneira (QuickStart) — abas por utilizador, botões com cor.
- * Dispara sem parar o ar (no MVP, regista a intenção na fila; o disparo
- * de áudio real chega com o motor do Prompt 2).
+ * Dispara sem parar o ar: cada botão resolve o seu código (VH, 55,
+ * VHTVP1, …) para ficheiro e insere o item a seguir ao item atual.
  */
 export default function Botoneira({
   aoDisparar,
 }: {
-  aoDisparar: (rotulo: string, tipo: string) => void;
+  aoDisparar: (codigo: string, rotulo: string) => void;
 }) {
   const abas = Object.keys(BOTONEIRA_EXEMPLO);
   const [abaAtiva, setAbaAtiva] = useState(abas[0]);
@@ -35,7 +35,7 @@ export default function Botoneira({
           <button
             key={botao.rotulo}
             className={`botao-botoneira cor-${botao.cor}`}
-            onClick={() => aoDisparar(botao.rotulo, botao.detalhe.toLowerCase())}
+            onClick={() => aoDisparar(botao.codigo, botao.rotulo)}
             title={`${botao.rotulo} — dispara sem parar o ar`}
           >
             {botao.rotulo}
