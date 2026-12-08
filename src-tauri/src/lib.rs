@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex};
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use radio_core::{
-    EngineConfig, EstadoMotor, FsFileStore, Pastas, PlayoutEngine, QueueItemKind, QueueOrigin,
-    RegistroCodigos, RelogioSistema, Resolver,
+    EngineConfig, EstadoMotor, FicheiroRegistado, FsFileStore, Pastas, PlayoutEngine,
+    QueueItemKind, QueueOrigin, RegistroCodigos, RegistroFicheiros, RelogioSistema, Resolver,
+    NOME_FICHEIRO_REGISTO,
 };
 use tauri::{Manager, State};
 
@@ -43,6 +44,11 @@ pub struct EstadoApp {
     /// Cadastro de pastas do Gestor (`pastas.json` na pasta base),
     /// partilhado com o Make It! — ver `listar_pastas`.
     registro_pastas: Mutex<Option<Vec<PastaRegistada>>>,
+    /// Cadastro de ficheiros (`registos.json` na pasta base): tipo,
+    /// código único e validade — ver `listar_ficheiros_registados`.
+    /// É carregado ao carregar o mapa e usado pelo resolvedor para
+    /// não veicular ficheiros fora da validade.
+    registro_ficheiros: Mutex<RegistroFicheiros>,
 }
 
 impl EstadoApp {
@@ -59,6 +65,7 @@ impl EstadoApp {
             pasta_base: Mutex::new(None),
             audio: Mutex::new(RuntimeAudio::novo()),
             registro_pastas: Mutex::new(None),
+            registro_ficheiros: Mutex::new(RegistroFicheiros::novo()),
         }
     }
 
@@ -91,7 +98,6 @@ fn tipo_para_kind(tipo: &str) -> Result<QueueItemKind, String> {
         "vinheta" => Ok(QueueItemKind::Vinheta),
         "vinheta_hora" | "vhc" => Ok(QueueItemKind::VinhetaHoraCerta),
         "hora_certa" | "hc" => Ok(QueueItemKind::HoraCerta),
-        "temperatura" | "temp" => Ok(QueueItemKind::Temperatura),
         "texto" | "texto_ao_vivo" => Ok(QueueItemKind::TextoAoVivo),
         "trilha" => Ok(QueueItemKind::Trilha),
         "programa" => Ok(QueueItemKind::Programa),
@@ -209,7 +215,7 @@ fn ler_pastas_json(base: &Path) -> Result<Vec<PastaRegistada>, String> {
 /// `pasta_base` é a pasta da rádio (ex.: `~/Radio/` ou, para os
 /// testes, `play-it/fixtures/radio/`), com as subpastas
 /// `Musicas/Vinhetas/Comerciais/…` e o `codigos.json` (quando
-/// existe; sem ele, usam-se os códigos padrão VH/VHC/HC/TEMP).
+/// existe; sem ele, usam-se os códigos padrão VH/VHC/HC).
 /// Devolve o estado do motor e os avisos do parser (não-fatais).
 #[tauri::command]
 fn motor_carregar_mapa(
@@ -239,7 +245,16 @@ fn motor_carregar_mapa(
 
     let pastas = Pastas::nova(base.clone());
     let ficheiros = FsFileStore;
+    // Cadastro de ficheiros (`registos.json`): tipo, código único e
+    // validade. Sem ele, o resolvedor comporta-se como antes.
+    let registros = RegistroFicheiros::carregar_de_ficheiro(base.join(NOME_FICHEIRO_REGISTO))
+        .unwrap_or_else(|_| RegistroFicheiros::novo());
+    let agora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, semente_do_mapa(&caminho));
+    resolver.com_registros(&registros, agora);
     let emergencia = resolver.ficheiros_emergencia();
 
     let avisos = {
@@ -266,6 +281,9 @@ fn motor_carregar_mapa(
     }
     if let Ok(mut rp) = estado.registro_pastas.lock() {
         *rp = ler_pastas_json(&base).ok();
+    }
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registros;
     }
     Ok((estado.estado_motor()?, avisos))
 }
@@ -383,7 +401,7 @@ fn motor_botoneria(
     volume: Option<f64>,
     repetir: Option<bool>,
 ) -> Result<EstadoMotor, String> {
-    let (pastas, registro) = {
+    let (pastas, registro, registros) = {
         let p = estado
             .pastas
             .lock()
@@ -392,8 +410,12 @@ fn motor_botoneria(
             .registro
             .lock()
             .map_err(|e| format!("Registro bloqueado: {e}"))?;
+        let rf = estado
+            .registro_ficheiros
+            .lock()
+            .map_err(|e| format!("Registro de ficheiros bloqueado: {e}"))?;
         match (&*p, &*r) {
-            (Some(pastas), registro) => (pastas.clone(), registro.clone()),
+            (Some(pastas), registro) => (pastas.clone(), registro.clone(), rf.clone()),
             _ => {
                 return Err("carregue primeiro o mapa do dia (motor_carregar_mapa), \
                      para o Play It! saber as pastas e os códigos"
@@ -403,6 +425,11 @@ fn motor_botoneria(
     };
     let ficheiros = FsFileStore;
     let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, 0);
+    let agora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    resolver.com_registros(&registros, agora);
     // Um código sozinho, passado pelo parser real (uma linha de mapa
     // fictícia), para reutilizar a gramática em vez de a reimplementar.
     let (mapa_um_item, erros) =
@@ -427,9 +454,10 @@ fn motor_botoneria(
             ));
         }
         None => {
-            return Err(format!(
-                "Sem ficheiro para o código \"{codigo}\" nas pastas registadas"
-            ));
+            let motivo = resolver
+                .motivo_ultimo_salto()
+                .unwrap_or("Sem ficheiro para o código nas pastas registadas");
+            return Err(format!("Código \"{codigo}\": {motivo}"));
         }
     };
     let kind = match item {
@@ -437,7 +465,6 @@ fn motor_botoneria(
         radio_core::MapItemKind::Vinheta => QueueItemKind::Vinheta,
         radio_core::MapItemKind::VinhetaHoraCerta => QueueItemKind::VinhetaHoraCerta,
         radio_core::MapItemKind::HoraCerta => QueueItemKind::HoraCerta,
-        radio_core::MapItemKind::Temperatura => QueueItemKind::Temperatura,
         radio_core::MapItemKind::Musica(_) => QueueItemKind::Musica,
         radio_core::MapItemKind::Texto(_) => QueueItemKind::TextoAoVivo,
         radio_core::MapItemKind::Trilha(_) => QueueItemKind::Trilha,
@@ -579,6 +606,12 @@ fn motor_disparar_pasta(
                 pasta.comando.as_deref().unwrap_or("")
             ));
         }
+        "temperatura" => {
+            return Err(format!(
+                "A pasta \"{}\" é de temperatura — categoria descontinuada em 08/12/2026 e sem leitura de sensor; mude a categoria no Gestor ou remova o cadastro",
+                pasta.nome
+            ));
+        }
         _ => {}
     }
     let dir = PathBuf::from(&pasta.caminho);
@@ -604,6 +637,33 @@ fn motor_disparar_pasta(
             pasta.nome
         ));
     }
+    // Ficheiros registados fora da validade não entram no sorteio
+    // do Spaces (ver `registos.json`).
+    let agora = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let ficheiros_validos: Vec<PathBuf> = {
+        let rf = estado
+            .registro_ficheiros
+            .lock()
+            .map_err(|e| format!("Registro de ficheiros bloqueado: {e}"))?;
+        ficheiros
+            .into_iter()
+            .filter(|c| {
+                rf.procurar_por_caminho(c)
+                    .map(|f| f.esta_valido(agora))
+                    .unwrap_or(true)
+            })
+            .collect()
+    };
+    if ficheiros_validos.is_empty() {
+        return Err(format!(
+            "A pasta \"{}\" só tem ficheiros fora da validade (ver o cadastro no Gestor)",
+            pasta.nome
+        ));
+    }
+    let mut ficheiros = ficheiros_validos;
     let escolhido = if pasta.tipo == "hora_certa" {
         // Hora atual (HHMM); se não houver, o ficheiro mais próximo.
         let agora = std::time::SystemTime::now()
@@ -691,6 +751,196 @@ fn guardar_pastas(
         *rp = Some(pastas);
     }
     Ok(())
+}
+
+// ─── Cadastro de ficheiros (tipo, código único, validade) ──────────────
+// O registro central é `registos.json` na pasta base da rádio, lido
+// pelo resolvedor ao carregar o mapa: ficheiros fora da validade
+// não vão ao ar. O Gestor edita este cadastro; o Registrar
+// (menu de contexto) escreve-o ao registar um ficheiro.
+
+/// Todos os ficheiros registados (`registos.json` na pasta base).
+/// Sem o ficheiro, devolve lista vazia.
+#[tauri::command]
+fn listar_ficheiros_registados(
+    estado: State<EstadoApp>,
+    pasta_base: String,
+) -> Result<Vec<FicheiroRegistado>, String> {
+    let base = PathBuf::from(&pasta_base);
+    let registro = RegistroFicheiros::carregar_de_ficheiro(base.join(NOME_FICHEIRO_REGISTO))?;
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registro.clone();
+    }
+    Ok(registro.ficheiros)
+}
+
+/// Guarda (cria ou actualiza) o registo de um ficheiro e devolve a
+/// lista completa. O código é único por ficheiro (só os comerciais
+/// partilham código, para o rodízio); um código já usado por outro
+/// ficheiro é recusado com erro. Também reescreve o sidecar
+/// `<ficheiro>.registro.json` ao lado do ficheiro, quando ele existe.
+#[tauri::command]
+fn guardar_registo_ficheiro(
+    estado: State<EstadoApp>,
+    pasta_base: String,
+    registo: FicheiroRegistado,
+) -> Result<Vec<FicheiroRegistado>, String> {
+    let base = PathBuf::from(&pasta_base);
+    let caminho_registo = base.join(NOME_FICHEIRO_REGISTO);
+    let mut registro = RegistroFicheiros::carregar_de_ficheiro(&caminho_registo)?;
+    // Validar o código e a validade antes de guardar (a UI envia o
+    // registo já desserializado, que contorna `FicheiroRegistado::novo`).
+    if let Some(codigo) = &registo.codigo {
+        radio_core::validar_codigo_arquivo(codigo)?;
+    }
+    if let (Some(de), Some(ate)) = (registo.valido_de, registo.valido_ate) {
+        if ate <= de {
+            return Err(
+                "A validade termina antes de começar: o fim tem de ser depois do início."
+                    .to_string(),
+            );
+        }
+    }
+    registro.adicionar(registo.clone())?;
+    registro.guardar_em_ficheiro(&caminho_registo)?;
+    if Path::new(&registo.ficheiro).is_file() {
+        escrever_sidecar(&registo)?;
+    }
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registro.clone();
+    }
+    Ok(registro.ficheiros)
+}
+
+/// Remove o registo de um ficheiro (pelo caminho do ficheiro) e
+/// devolve a lista completa. Só remove o cadastro — o ficheiro no
+/// disco (e o seu sidecar) ficam intactos. Remover por ficheiro, e
+/// não por código, é de propósito: vários comerciais em rodízio
+/// partilham o mesmo código, e remover por código apagaria o cadastro
+/// de todos os spots do cliente.
+#[tauri::command]
+fn remover_registo_ficheiro(
+    estado: State<EstadoApp>,
+    pasta_base: String,
+    ficheiro: String,
+) -> Result<Vec<FicheiroRegistado>, String> {
+    let base = PathBuf::from(&pasta_base);
+    let caminho_registo = base.join(NOME_FICHEIRO_REGISTO);
+    let mut registro = RegistroFicheiros::carregar_de_ficheiro(&caminho_registo)?;
+    if !registro.remover_por_ficheiro(&ficheiro) {
+        return Err(format!(
+            "Não há nenhum ficheiro registado com o caminho \"{ficheiro}\"."
+        ));
+    }
+    registro.guardar_em_ficheiro(&caminho_registo)?;
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registro.clone();
+    }
+    Ok(registro.ficheiros)
+}
+
+/// Importa os sidecars `<ficheiro>.registro.json` das pastas da
+/// rádio para o registro central (migração do formato antigo, que
+/// só tinha sidecars). Devolve quantos ficheiros foram importados
+/// ou actualizados.
+#[tauri::command]
+fn importar_sidecars(estado: State<EstadoApp>, pasta_base: String) -> Result<usize, String> {
+    let base = PathBuf::from(&pasta_base);
+    let caminho_registo = base.join(NOME_FICHEIRO_REGISTO);
+    let mut registro = RegistroFicheiros::carregar_de_ficheiro(&caminho_registo)?;
+    let mut importados = 0usize;
+    let pastas = [
+        "Musicas",
+        "Vinhetas",
+        "Comerciais",
+        "Trilhas",
+        "Textos",
+        "Locucoes",
+        "HoraCerta",
+        "Entrada",
+    ];
+    for pasta in pastas {
+        let dir = base.join(pasta);
+        let Ok(entradas) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entrada in entradas.filter_map(|e| e.ok()) {
+            let caminho = entrada.path();
+            let nome = caminho
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let Some(ficheiro_nome) = nome.strip_suffix(".registro.json") else {
+                continue;
+            };
+            let Ok(texto) = std::fs::read_to_string(&caminho) else {
+                continue;
+            };
+            let ficheiro = dir.join(ficheiro_nome).to_string_lossy().into_owned();
+            match FicheiroRegistado::a_partir_de_sidecar(&texto, &ficheiro) {
+                Ok(registo) => {
+                    if registro.adicionar(registo).is_ok() {
+                        importados += 1;
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+    registro.guardar_em_ficheiro(&caminho_registo)?;
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registro;
+    }
+    Ok(importados)
+}
+
+/// Escreve (ou reescreve) o sidecar `<ficheiro>.registro.json` ao
+/// lado do ficheiro, com tipo, código e validade.
+fn escrever_sidecar(registo: &FicheiroRegistado) -> Result<(), String> {
+    let caminho = Path::new(&registo.ficheiro);
+    let sidecar = caminho.with_extension(format!(
+        "{}.registro.json",
+        caminho
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    ));
+    let iso = |epoch: Option<u64>| match epoch {
+        Some(e) => format!(
+            "\"{}\"",
+            radio_core::iso8601_de_epoch(e, radio_core::FUSO_EMISSORA_MIN)
+        ),
+        None => "null".to_string(),
+    };
+    let json = format!(
+        "{{\n  \"ficheiro\": \"{}\",\n  \"sha256\": {},\n  \"md5\": {},\n  \"duracao_ms\": {},\n  \"registado_em\": \"{}\",\n  \"codigo\": {},\n  \"tipo\": \"{}\",\n  \"valido_de\": {},\n  \"valido_ate\": {}\n}}",
+        registo.nome,
+        registo
+            .sha256
+            .as_deref()
+            .map(|s| format!("\"{s}\""))
+            .unwrap_or_else(|| "null".to_string()),
+        registo
+            .md5
+            .as_deref()
+            .map(|s| format!("\"{s}\""))
+            .unwrap_or_else(|| "null".to_string()),
+        registo
+            .duracao_ms
+            .map(|ms| ms.to_string())
+            .unwrap_or_else(|| "null".to_string()),
+        radio_core::iso8601_de_epoch(registo.registado_em, radio_core::FUSO_EMISSORA_MIN),
+        registo
+            .codigo
+            .as_deref()
+            .map(|c| format!("\"{c}\""))
+            .unwrap_or_else(|| "null".to_string()),
+        registo.tipo.id(),
+        iso(registo.valido_de),
+        iso(registo.valido_ate),
+    );
+    std::fs::write(&sidecar, json)
+        .map_err(|e| format!("Não foi possível escrever {}: {e}", sidecar.display()))
 }
 
 /// Nomes dos ícones disponíveis na pasta `Icones` da pasta base
@@ -907,6 +1157,10 @@ pub fn run() {
             motor_disparar_pasta,
             listar_pastas,
             guardar_pastas,
+            listar_ficheiros_registados,
+            guardar_registo_ficheiro,
+            remover_registo_ficheiro,
+            importar_sidecars,
             listar_icones,
             ler_config_layout,
             guardar_config_layout,
