@@ -19,7 +19,18 @@ function formatarMs(ms: number): string {
   return `${String(minutos).padStart(2, "0")}:${String(segundos).padStart(2, "0")}`;
 }
 
-/** Painel "No Ar" — a faixa atual, grande, como no Player do Ar. */
+function formatarHoraFim(restanteMs: number | null): string {
+  if (restanteMs === null) return "—";
+  const fim = new Date(Date.now() + restanteMs);
+  return fim.toLocaleTimeString("pt-BR", { hour12: false });
+}
+
+/**
+ * Painel "No Ar" — a faixa atual, grande, como no Player do Ar:
+ * selo NO AR, título, artista, decorrido/restante/hora de fim,
+ * barra de progresso, VU L/R simples e o próximo explícito.
+ * O VU é indicativo (o motor ainda não expõe nível real por canal).
+ */
 export default function NoAr({
   modoExemplo,
   estado,
@@ -35,8 +46,10 @@ export default function NoAr({
     );
     return (
       <section className="painel painel-no-ar" aria-label="No ar">
-        <h2>No Ar</h2>
-        <span className="selo-no-ar">● NO AR</span>
+        <div className="no-ar-cabecalho">
+          <h2>No Ar</h2>
+          <span className="selo-no-ar">● NO AR</span>
+        </div>
         <p className="no-ar-titulo">{noAr.titulo}</p>
         <p className="no-ar-artista">{noAr.artista}</p>
         <div className="no-ar-tempos">
@@ -45,6 +58,9 @@ export default function NoAr({
           </span>
           <span>
             Restante <b>{noAr.restante}</b>
+          </span>
+          <span>
+            Fim às <b>{formatarHoraFim(noAr.duracaoSegundos * 1000 - noAr.decorridoSegundos * 1000)}</b>
           </span>
         </div>
         <div
@@ -56,8 +72,16 @@ export default function NoAr({
         >
           <div style={{ width: `${percentagem}%` }} />
         </div>
+        <div className="vu vu-ativo" aria-hidden="true">
+          <div className="vu-linha">
+            L <div className="vu-barra"><div className="vu-nivel" /></div>
+          </div>
+          <div className="vu-linha">
+            R <div className="vu-barra"><div className="vu-nivel" /></div>
+          </div>
+        </div>
         <p className="no-ar-proxima">
-          A seguir: <b>{noAr.proxima}</b>
+          Próximo: <b>{noAr.proxima}</b>
         </p>
         <div className="acoes">
           <button className="botao botao-primario" onClick={aoPular}>
@@ -83,19 +107,25 @@ export default function NoAr({
     duracao && duracao > 0
       ? Math.min(100, Math.round((estado.posicao_ms / duracao) * 100))
       : 0;
+  const selo = estado.emergencia_ativa
+    ? "● EMERGÊNCIA"
+    : estado.pausado
+      ? "PAUSADO"
+      : estado.tocando
+        ? "● NO AR"
+        : "○ PARADO";
+  const classeSelo = estado.emergencia_ativa || estado.tocando
+    ? ""
+    : estado.pausado
+      ? "pausado"
+      : "parado";
 
   return (
     <section className="painel painel-no-ar" aria-label="No ar">
-      <h2>No Ar</h2>
-      <span className="selo-no-ar">
-        {estado.emergencia_ativa
-          ? "● EMERGÊNCIA"
-          : estado.pausado
-            ? "❚❚ PAUSADO"
-            : estado.tocando
-              ? "● NO AR"
-              : "○ PARADO"}
-      </span>
+      <div className="no-ar-cabecalho">
+        <h2>No Ar</h2>
+        <span className={`selo-no-ar ${classeSelo}`}>{selo}</span>
+      </div>
       <p className="no-ar-titulo">{atual ? atual.titulo : "Sem item no ar"}</p>
       <p className="no-ar-artista">
         {atual
@@ -112,6 +142,9 @@ export default function NoAr({
             {estado.restante_ms !== null ? formatarMs(estado.restante_ms) : "—"}
           </b>
         </span>
+        <span>
+          Fim às <b>{formatarHoraFim(estado.restante_ms)}</b>
+        </span>
       </div>
       <div
         className="barra-progresso"
@@ -122,13 +155,25 @@ export default function NoAr({
       >
         <div style={{ width: `${percentagem}%` }} />
       </div>
+      <div className={`vu ${estado.tocando && !estado.pausado ? "vu-ativo" : ""}`} aria-hidden="true">
+        <div className="vu-linha">
+          L <div className="vu-barra"><div className="vu-nivel" /></div>
+        </div>
+        <div className="vu-linha">
+          R <div className="vu-barra"><div className="vu-nivel" /></div>
+        </div>
+      </div>
       <p className="no-ar-proxima">
-        A seguir: <b>{estado.proximo ? estado.proximo.titulo : "—"}</b>
+        Próximo:{" "}
+        <b>{estado.proximo ? estado.proximo.titulo : "—"}</b>
+        {estado.proximo?.duracao_ms
+          ? ` · ${formatarMs(estado.proximo.duracao_ms)}`
+          : ""}
       </p>
       {estado.silencio_ms > 0 && (
         <p className="aviso" style={{ marginTop: 8 }}>
           Silêncio: {(estado.silencio_ms / 1000).toFixed(1)} s
-          {estado.emergencia_ativa ? " — playlist de emergência ativa." : "."}
+          {estado.emergencia_ativa ? " — lista de emergência ativa." : "."}
         </p>
       )}
       <div className="acoes">
