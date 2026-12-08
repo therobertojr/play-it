@@ -1,0 +1,365 @@
+/* Play It! — tema de estúdio (modo dark por defeito).
+   Cores sóbrias, alto contraste, legível a 2 m de distância no estúdio.
+   Sem dependência de rede: nenhuma fonte externa, nenhum CDN. */
+
+:root {
+  color-scheme: dark;
+  --fundo: #101214;
+  --fundo-painel: #171a1d;
+  --fundo-painel-2: #1e2226;
+  --borda: #2c3136;
+  --texto: #e8eaed;
+  --texto-fraco: #9aa0a6;
+  --destaque: #e53935; /* vermelho "NO AR" */
+  --verde: #43a047;
+  --amarelo: #fdd835;
+  --azul: #1e88e5;
+  --musica: #1e88e5;
+  --comercial: #fb8c00;
+  --vinheta: #8e24aa;
+  --hora-certa: #43a047;
+  --texto-ao-vivo: #fdd835;
+  --raio: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--fundo);
+  color: var(--texto);
+  font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+  font-size: 15px;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+.app {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 12px;
+  gap: 12px;
+}
+
+.cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 4px 8px;
+}
+
+.cabecalho h1 {
+  font-size: 22px;
+  margin: 0;
+  letter-spacing: 0.5px;
+}
+
+.cabecalho h1 span {
+  color: var(--destaque);
+}
+
+.relogio {
+  font-size: 28px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+
+.relogio small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--texto-fraco);
+  text-align: right;
+}
+
+.grade {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  grid-template-rows: minmax(0, 1.1fr) minmax(0, 1fr);
+  gap: 12px;
+}
+
+.painel {
+  background: var(--fundo-painel);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  padding: 12px 14px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.painel h2 {
+  margin: 0 0 10px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--texto-fraco);
+}
+
+.painel-no-ar {
+  background: linear-gradient(180deg, #231416 0%, var(--fundo-painel) 70%);
+  border-color: #5c2320;
+}
+
+.selo-no-ar {
+  display: inline-block;
+  background: var(--destaque);
+  color: #fff;
+  font-weight: 800;
+  letter-spacing: 2px;
+  padding: 4px 12px;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+.no-ar-titulo {
+  font-size: 30px;
+  font-weight: 700;
+  margin: 12px 0 4px;
+}
+
+.no-ar-artista {
+  font-size: 18px;
+  color: var(--texto-fraco);
+  margin: 0 0 12px;
+}
+
+.no-ar-tempos {
+  display: flex;
+  gap: 24px;
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+}
+
+.no-ar-tempos b {
+  font-size: 20px;
+}
+
+.no-ar-proxima {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--borda);
+  color: var(--texto-fraco);
+}
+
+.no-ar-proxima b {
+  color: var(--texto);
+}
+
+.barra-progresso {
+  height: 8px;
+  background: var(--fundo-painel-2);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 12px;
+}
+
+.barra-progresso > div {
+  height: 100%;
+  background: var(--destaque);
+}
+
+.acoes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.botao {
+  background: var(--fundo-painel-2);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 8px 14px;
+}
+
+.botao:hover {
+  border-color: var(--texto-fraco);
+}
+
+.botao-primario {
+  background: var(--destaque);
+  border-color: var(--destaque);
+  color: #fff;
+  font-weight: 700;
+}
+
+.botao:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lista {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.lista li {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--borda);
+  border-radius: 4px;
+}
+
+.lista li.atual {
+  background: #2a1a1c;
+  border-left: 3px solid var(--destaque);
+}
+
+.lista .hora {
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-fraco);
+  min-width: 44px;
+}
+
+.etiqueta {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  padding: 2px 6px;
+  border-radius: 3px;
+  white-space: nowrap;
+}
+
+.etiqueta-musica {
+  background: var(--musica);
+  color: #fff;
+}
+.etiqueta-comercial {
+  background: var(--comercial);
+  color: #fff;
+}
+.etiqueta-vinheta {
+  background: var(--vinheta);
+  color: #fff;
+}
+.etiqueta-hora-certa {
+  background: var(--hora-certa);
+  color: #fff;
+}
+.etiqueta-texto {
+  background: var(--texto-ao-vivo);
+  color: #222;
+}
+
+.abas {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.aba {
+  background: var(--fundo-painel-2);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 6px 12px;
+}
+
+.aba.ativa {
+  background: var(--azul);
+  border-color: var(--azul);
+  color: #fff;
+  font-weight: 700;
+}
+
+.botoneira-grade {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 8px;
+}
+
+.botao-botoneira {
+  min-height: 56px;
+  border-radius: 8px;
+  border: 1px solid var(--borda);
+  padding: 8px;
+  text-align: left;
+  font-weight: 700;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.botao-botoneira small {
+  font-weight: 400;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.botao-botoneira.cor-vinheta {
+  background: #4a1259;
+}
+.botao-botoneira.cor-comercial {
+  background: #7c4a03;
+}
+.botao-botoneira.cor-efeito {
+  background: #1b3a5c;
+}
+.botao-botoneira.cor-hora {
+  background: #1d4d20;
+}
+
+.busca {
+  width: 100%;
+  background: var(--fundo-painel-2);
+  border: 1px solid var(--borda);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+
+.pasta-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--borda);
+}
+
+.pasta-item code {
+  color: var(--texto-fraco);
+  font-size: 12px;
+  word-break: break-all;
+  text-align: right;
+}
+
+.aviso {
+  background: #3a2f10;
+  border: 1px solid #6d5510;
+  color: #ffe082;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 13px;
+  margin: 0 0 10px;
+}
+
+.rodape {
+  color: var(--texto-fraco);
+  font-size: 12px;
+  text-align: center;
+}
