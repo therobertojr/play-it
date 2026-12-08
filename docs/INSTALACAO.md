@@ -232,7 +232,7 @@ repos/
 ├── radio-core/    ← crate Rust pura (parser, fila, log, faixas, blocos)
 ├── play-it/       ← este repositório (playout/automação)
 ├── make-it/       ← grade musical + mapa comercial (opcional)
-└── record-it/     ← gravação de censura + relatórios ECAD
+└── record-it/     ← gravação de censura + relatórios de auditoria
 ```
 
 > **Nota:** à data deste scaffold (08/12/2026), só o `play-it` existe
