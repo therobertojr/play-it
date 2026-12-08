@@ -7,8 +7,12 @@
 // devolve `null` e a UI usa os dados de exemplo de `src/lib/exemplo.ts`.
 //
 // Nomes dos comandos — têm de ser EXATAMENTE estes em src-tauri/src/lib.rs:
-//   carregar_mapa, fila_adicionar, fila_pular, fila_limpar, obter_fila,
-//   registrar_execucao, versao_core
+//   motor_carregar_mapa, motor_estado, motor_log_csv, motor_tocar,
+//   motor_pausar, motor_retomar, motor_parar, motor_pular,
+//   motor_limpar_fila, motor_adicionar_manual, motor_botoneria,
+//   motor_iniciar_audio, motor_parar_audio, motor_dispositivos,
+//   motor_gravar_mix, motor_renderizar_offline,
+//   carregar_mapa, registrar_execucao, versao_core
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -30,36 +34,134 @@ async function invocar<T>(comando: string, args?: Record<string, unknown>): Prom
   }
 }
 
+/** Resumo de um item da fila / do ar (tal como vem do radio-core). */
+export interface ResumoItem {
+  titulo: string;
+  codigo: string | null;
+  tipo: string;
+  origem: string;
+  duracao_ms: number | null;
+}
+
+/** Estado do motor (serializado pelo radio-core, lido a ~1 Hz). */
+export interface EstadoMotor {
+  tocando: boolean;
+  pausado: boolean;
+  atual: ResumoItem | null;
+  posicao_ms: number;
+  restante_ms: number | null;
+  proximo: ResumoItem | null;
+  fila: ResumoItem[];
+  silencio_ms: number;
+  emergencia_ativa: boolean;
+  total_log: number;
+}
+
+/** Carrega o mapa do dia no motor e devolve (estado, avisos do parser). */
+export function motorCarregarMapa(
+  caminhoMapa: string,
+  pastaBase: string,
+): Promise<[EstadoMotor, string[]] | null> {
+  return invocar<[EstadoMotor, string[]]>("motor_carregar_mapa", {
+    caminhoMapa,
+    pastaBase,
+  });
+}
+
+/** Estado atual do motor (No Ar, próximo, fila, silêncio, log). */
+export function motorEstado(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_estado");
+}
+
+/** Log de execução em CSV (fonte da verdade do Record It!). */
+export function motorLogCsv(): Promise<string | null> {
+  return invocar<string>("motor_log_csv");
+}
+
+export function motorTocar(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_tocar");
+}
+
+export function motorPausar(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_pausar");
+}
+
+export function motorRetomar(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_retomar");
+}
+
+export function motorParar(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_parar");
+}
+
+export function motorPular(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_pular");
+}
+
+export function motorLimparFila(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_limpar_fila");
+}
+
+/** Adiciona um item manual à fila (urgente = a seguir ao item atual). */
+export function motorAdicionarManual(
+  rotulo: string,
+  tipo: string,
+  origem: string,
+  caminho: string | null,
+  urgente: boolean,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_adicionar_manual", {
+    rotulo,
+    tipo,
+    origem,
+    caminho,
+    urgente,
+  });
+}
+
+/** Dispara um código da botoneira (VH, 55, VHTVP1, …). */
+export function motorBotoneira(codigo: string): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_botoneria", { codigo });
+}
+
+/** Arranca a saída de áudio (cpal) e a thread produtora. */
+export function motorIniciarAudio(): Promise<string | null> {
+  return invocar<string>("motor_iniciar_audio");
+}
+
+/** Para a saída de áudio (motor, fila e log ficam intactos). */
+export function motorPararAudio(): Promise<string | null> {
+  return invocar<string>("motor_parar_audio");
+}
+
+/** Dispositivos de saída disponíveis (nomes do cpal). */
+export function motorDispositivos(): Promise<string[] | null> {
+  return invocar<string[]>("motor_dispositivos");
+}
+
+/** Liga/desliga a gravação do mix bus. `corteMs` em ms (900000 = 15 min). */
+export function motorGravarMix(
+  ligar: boolean,
+  pasta: string,
+  corteMs: number,
+): Promise<string | null> {
+  return invocar<string>("motor_gravar_mix", { ligar, pasta, corteMs });
+}
+
+/** Renderiza o motor, sem hardware, para um WAV. Devolve "caminho|sha256|duracao_ms". */
+export function motorRenderizarOffline(
+  segundos: number,
+  pastaSaida: string,
+): Promise<string | null> {
+  return invocar<string>("motor_renderizar_offline", { segundos, pastaSaida });
+}
+
 /** Lê um mapa .txt com o parser do radio-core e devolve os itens legíveis. */
 export function carregarMapa(caminho: string): Promise<string[] | null> {
   return invocar<string[]>("carregar_mapa", { caminho });
 }
 
-/** Adiciona um item à fila (tipo: musica | comercial | vinheta | hora_certa | texto). */
-export function filaAdicionar(
-  rotulo: string,
-  tipo: string,
-  origem: string,
-): Promise<string[] | null> {
-  return invocar<string[]>("fila_adicionar", { rotulo, tipo, origem });
-}
-
-/** Pula o item atual da fila e devolve a fila restante. */
-export function filaPular(): Promise<string[] | null> {
-  return invocar<string[]>("fila_pular");
-}
-
-/** Limpa a fila toda. */
-export function filaLimpar(): Promise<string[] | null> {
-  return invocar<string[]>("fila_limpar");
-}
-
-/** Devolve a fila atual como strings legíveis. */
-export function obterFila(): Promise<string[] | null> {
-  return invocar<string[]>("obter_fila");
-}
-
-/** Regista uma execução no log (esqueleto: grava PlayLogEntry em memória). */
+/** Regista uma execução manual no log do motor. */
 export function registrarExecucao(
   descricao: string,
   origem: string,
