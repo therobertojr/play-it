@@ -1,0 +1,165 @@
+name: Release — Instalador unificado
+
+# Monta a Release da suíte (instalador unificado do Windows + pacote
+# unificado do Linux) a partir dos instaladores de cada app.
+#
+# Fluxo (ver instalador/README.md):
+#   1. criar a tag vX.Y.Z nos 3 repositórios das apps (play-it, make-it,
+#      record-it); o CI de cada app publica o seu .msi/.deb na sua
+#      própria Release;
+#   2. este workflow dispara pela tag (ou manualmente, em Actions ->
+#      Run workflow) e descarrega os 6 ficheiros, gera o .exe com o
+#      NSIS, empacota o .tar.gz do Linux e publica tudo na Release da
+#      suíte, neste repositório.
+#
+# Este workflow NÃO compila as apps: só monta o instalador a partir dos
+# instaladores já publicados. Se os instaladores das outras apps ainda
+# não estiverem nas Releases delas, o passo de download volta a tentar
+# durante até ~30 minutos e depois falha com mensagem clara — nesse
+# caso, basta voltar a correr o workflow manualmente.
+#
+# Limitação conhecida: o GITHUB_TOKEN só tem acesso ao repositório onde
+# o workflow corre, por isso o download dos instaladores das outras
+# apps exige que os repositórios estejam públicos (é o plano: a suíte
+# é de código aberto). Enquanto forem privados, gerar o instalador à
+# mão conforme instalador/README.md.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da versão (ex.: v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    name: Instalador unificado (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Descarregar os 3 .msi das Releases das apps
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ env.TAG }}
+        shell: pwsh
+        run: |
+          $ficheiros = @(
+            @{ Repo = "therobertojr/play-it";   Padrao = "*.msi" },
+            @{ Repo = "therobertojr/make-it";   Padrao = "*.msi" },
+            @{ Repo = "therobertojr/record-it"; Padrao = "*.msi" }
+          )
+          foreach ($f in $ficheiros) {
+            $ok = $false
+            for ($t = 1; $t -le 30; $t++) {
+              gh release download $env:TAG --repo $f.Repo --pattern $f.Padrao --dir instalador/windows --clobber
+              if ($LASTEXITCODE -eq 0) { $ok = $true; break }
+              Write-Host "À espera dos instaladores de $($f.Repo) (tentativa $t/30)..."
+              Start-Sleep -Seconds 60
+            }
+            if (-not $ok) {
+              Write-Error "Não foi possível descarregar os .msi de $($f.Repo) na tag $env:TAG. Confirme que o CI dessa app já publicou a Release e volte a correr este workflow."
+              exit 1
+            }
+          }
+          Get-ChildItem instalador/windows/*.msi | ForEach-Object { Write-Host "  $($_.Name)" }
+
+      - name: Instalar NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Gerar o instalador unificado
+        shell: pwsh
+        run: |
+          $versao = $env:TAG.TrimStart("v")
+          $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
+          if (-not (Test-Path $makensis)) { $makensis = "makensis" }
+          & $makensis /DVERSION=$versao instalador/windows/automacao-radio.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem instalador/windows/*.exe | ForEach-Object { Write-Host "  $($_.Name)" }
+
+      - name: Publicar na Release da suíte
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Automação de Rádio ${{ env.TAG }}
+          body: |
+            Instalador unificado da suíte de automação de rádio ${{ env.TAG }}.
+
+            **Windows (recomendado):** `AutomacaoRadio-${{ env.TAG }}-Windows-x64.exe` — instala o Play It!, o Make It! e o Record It! de uma só vez. O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+
+            **Linux:** `automacao-radio-${{ env.TAG }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+
+            Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
+          files: |
+            instalador/windows/AutomacaoRadio-*-Windows-x64.exe
+            instalador/windows/*.msi
+          fail_on_unmatched_files: true
+
+  linux:
+    name: Pacote unificado (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Descarregar os 3 .deb das Releases das apps
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ env.TAG }}
+        run: |
+          for repo in therobertojr/play-it therobertojr/make-it therobertojr/record-it; do
+            ok=0
+            for t in $(seq 1 30); do
+              if gh release download "$TAG" --repo "$repo" --pattern '*.deb' --dir instalador/linux --clobber; then
+                ok=1; break
+              fi
+              echo "À espera dos instaladores de $repo (tentativa $t/30)..."
+              sleep 60
+            done
+            if [ "$ok" != 1 ]; then
+              echo "ERRO: não foi possível descarregar os .deb de $repo na tag $TAG." >&2
+              echo "Confirme que o CI dessa app já publicou a Release e volte a correr este workflow." >&2
+              exit 1
+            fi
+          done
+          ls -la instalador/linux/*.deb
+
+      - name: Empacotar o pacote unificado do Linux
+        run: |
+          VERSAO="${TAG#v}"
+          cp instalador/README.md instalador/linux/INSTALACAO-SUITE.md
+          tar -czf "automacao-radio-${VERSAO}-linux.tar.gz" \
+            -C instalador/linux \
+            "play-it_${VERSAO}_amd64.deb" \
+            "make-it_${VERSAO}_amd64.deb" \
+            "record-it_${VERSAO}_amd64.deb" \
+            instalar-suite.sh INSTALACAO-SUITE.md
+          ls -la automacao-radio-*-linux.tar.gz
+
+      - name: Publicar na Release da suíte
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Automação de Rádio ${{ env.TAG }}
+          body: |
+            Instalador unificado da suíte de automação de rádio ${{ env.TAG }}.
+
+            **Windows (recomendado):** `AutomacaoRadio-${{ env.TAG }}-Windows-x64.exe` — instala o Play It!, o Make It! e o Record It! de uma só vez. O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+
+            **Linux:** `automacao-radio-${{ env.TAG }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+
+            Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
+          files: |
+            automacao-radio-*-linux.tar.gz
+            instalador/linux/*.deb
+          fail_on_unmatched_files: true
