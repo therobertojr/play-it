@@ -1,1 +1,38 @@
-{"$schema":"../gen/schemas/config-schema.json","app":{"security":{"csp":"default-src 'self'; img-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"},"windows":[{"fullscreen":false,"height":800,"resizable":true,"title":"Play It! — Automação de Rádio","width":1280}],"withGlobalTauri":true},"build":{"beforeBuildCommand":"npm run build","beforeDevCommand":"npm run dev","devUrl":"http://localhost:1420","frontendDist":"../dist"},"bundle":{"active":true,"category":"Multimedia","copyright":"Copyright (c) 2026 Roberto","identifier":"com.therobertojr.playit","longDescription":"Play It! — Automação/playout de rádio 24/7, offline, Windows e Linux. Lê mapas comerciais e grades musicais em .txt puro (como o Playlist Digital), toca a programação do dia e regista o que foi ao ar para o Record It!.","shortDescription":"Automação/playout de rádio 24/7","targets":["msi","deb","appimage"]},"identifier":"com.therobertojr.playit","productName":"Play It!"}
+{
+    "$schema": "../gen/schemas/config-schema.json",
+    "app": {
+        "security": {
+            "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
+        },
+        "windows": [
+            {
+                "fullscreen": false,
+                "height": 800,
+                "resizable": true,
+                "title": "Play It! — Automação de Rádio",
+                "width": 1280
+            }
+        ],
+        "withGlobalTauri": true
+    },
+    "build": {
+        "beforeBuildCommand": "npm run build",
+        "beforeDevCommand": "npm run dev",
+        "devUrl": "http://localhost:1420",
+        "frontendDist": "../dist"
+    },
+    "bundle": {
+        "active": true,
+        "category": "Music",
+        "copyright": "Copyright (c) 2026 Roberto",
+        "longDescription": "Play It! — Automação/playout de rádio 24/7, offline, Windows e Linux. Lê mapas comerciais e grades musicais em .txt puro (como o Playlist Digital), toca a programação do dia e regista o que foi ao ar para o Record It!.",
+        "shortDescription": "Automação/playout de rádio 24/7",
+        "targets": [
+            "msi",
+            "deb",
+            "appimage"
+        ]
+    },
+    "identifier": "com.therobertojr.playit",
+    "productName": "Play It!"
+}
