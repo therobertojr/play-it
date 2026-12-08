@@ -16,7 +16,9 @@
 //   ler_config_layout, guardar_config_layout,
 //   motor_iniciar_audio, motor_parar_audio, motor_dispositivos,
 //   motor_gravar_mix, motor_renderizar_offline,
-//   carregar_mapa, registrar_execucao, versao_core
+//   carregar_mapa, registrar_execucao, versao_core,
+//   listar_ficheiros_registados, guardar_registo_ficheiro,
+//   remover_registo_ficheiro, importar_sidecars
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -260,4 +262,80 @@ export function registrarExecucao(
 /** Versão/origem do radio-core ligado a este build. */
 export function versaoCore(): Promise<string | null> {
   return invocar<string>("versao_core");
+}
+
+// ─── Ficheiros registados (`registos.json`) ──────────────────────────
+//
+// O cadastro central de ficheiros (tipo, código único, validade).
+// `valido_de`/`valido_ate` são segundos desde a época Unix (UTC);
+// `null` = sem limite. Sem validade, o ficheiro veicula desde o
+// registo e só para quando o código sai do mapa/grade.
+//
+// As leituras usam `invocar` (fora do Tauri devolvem `null` e a UI
+// usa os dados de exemplo). As escritas usam `invoke` direto e
+// propagam o erro do backend — ex.: código duplicado — para a UI
+// mostrar a mensagem exata.
+
+/** Um ficheiro registado, tal como vive em `registos.json`. */
+export interface FicheiroRegistado {
+  ficheiro: string;
+  nome: string;
+  /** "comercial" | "vinheta" | "locucao" | "musica" | "trilha" | "texto" */
+  tipo: string;
+  codigo?: string | null;
+  sha256?: string | null;
+  md5?: string | null;
+  duracao_ms?: number | null;
+  /** Segundos desde a época Unix (UTC). */
+  registado_em: number;
+  /** Segundos desde a época Unix (UTC); `null` = sem limite. */
+  valido_de?: number | null;
+  /** Segundos desde a época Unix (UTC); `null` = sem limite. */
+  valido_ate?: number | null;
+}
+
+/** Todos os ficheiros registados (`registos.json` na pasta base). */
+export function listarFicheirosRegistados(
+  pastaBase: string,
+): Promise<FicheiroRegistado[] | null> {
+  return invocar<FicheiroRegistado[]>("listar_ficheiros_registados", { pastaBase });
+}
+
+/**
+ * Guarda (cria ou atualiza) o registo de um ficheiro e devolve a
+ * lista completa. O código é único por ficheiro (só os comerciais
+ * partilham código, para o rodízio); um código já usado por outro
+ * ficheiro é recusado com erro.
+ */
+export async function guardarRegistoFicheiro(
+  pastaBase: string,
+  registo: FicheiroRegistado,
+): Promise<FicheiroRegistado[]> {
+  return invoke<FicheiroRegistado[]>("guardar_registo_ficheiro", {
+    pastaBase,
+    registo,
+  });
+}
+
+/**
+ * Remove o registo de um ficheiro (só o cadastro — o ficheiro no
+ * disco fica intacto) e devolve a lista completa.
+ */
+export async function removerRegistoFicheiro(
+  pastaBase: string,
+  ficheiro: string,
+): Promise<FicheiroRegistado[]> {
+  return invoke<FicheiroRegistado[]>("remover_registo_ficheiro", {
+    pastaBase,
+    ficheiro,
+  });
+}
+
+/**
+ * Importa os sidecars `<ficheiro>.registro.json` das pastas da rádio
+ * para o registro central. Devolve quantos ficheiros foram
+ * importados ou atualizados.
+ */
+export async function importarSidecars(pastaBase: string): Promise<number> {
+  return invoke<number>("importar_sidecars", { pastaBase });
 }
