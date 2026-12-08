@@ -31,7 +31,7 @@ o contrato com o `radio-core`. Base: `guia-design-automacao-radio.md`
 │  radio-core (Rust puro, sem Tauri, sem SO)              │
 │   • scheduler  • playout engine  • mixer / DSP          │
 │   • txt-map parser  • logger / audit  • recorder        │
-│   • library indexer (ID3 + hash)  • ECAD exporter      │
+│   • library indexer (ID3 + hash)  • audit reports (CSV)      │
 ├─────────────────────────────────────────────────────────┤
 │  Adaptadores de plataforma (AudioSink / AudioSource)    │
 │   Windows: WASAPI  •  Linux: ALSA/Pulse/PipeWire       │
