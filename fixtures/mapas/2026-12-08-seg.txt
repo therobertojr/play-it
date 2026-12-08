@@ -1,5 +1,5 @@
 # Mapa comercial — segunda-feira, 2026-12-08
-# Exemplo do manual oficial do Playlist Digital 5 (06:00–08:00).
+# Exemplo de mapa 06:00–08:00.
 # Pasta Comerciais/: o nome do ficheiro começa pelo código (0055 - Cliente X.mp3).
 # VH = vinheta de hora · VHC = vinheta de hora certa · HC = hora certa (voz).
 # Os códigos numéricos são comerciais; a pasta registada resolve código → ficheiro.
