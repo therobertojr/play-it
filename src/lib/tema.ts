@@ -307,7 +307,6 @@ export const TIPO_VISUAL: Record<string, TipoVisual> = {
   vinheta: { cor: "#2563EB", fundoClaro: "#EFF6FF", codigo: "VIN", rotulo: "Vinheta" },
   trilha: { cor: "#EA580C", fundoClaro: "#FFF7ED", codigo: "TRI", rotulo: "Trilha" },
   hora_certa: { cor: "#475569", fundoClaro: "#F8FAFC", codigo: "HC", rotulo: "Hora certa" },
-  temperatura: { cor: "#0891B2", fundoClaro: "#ECFEFF", codigo: "TEMP", rotulo: "Temperatura" },
   texto: { cor: "#7C3AED", fundoClaro: "#F5F3FF", codigo: "TXT", rotulo: "Texto" },
   pausa: { cor: "#6B7280", fundoClaro: "#F9FAFB", codigo: "PAU", rotulo: "Pausa" },
   comando: { cor: "#6B7280", fundoClaro: "#F9FAFB", codigo: "CMD", rotulo: "Comando" },
