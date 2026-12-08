@@ -318,3 +318,24 @@ Se `npm run build` passar, o frontend está pronto. O passo seguinte
 | `git clone` do radio-core: `repository not found` | O core ainda não foi publicado | Esperado nesta fase — ver §4, nota |
 | `ffmpeg: command not found` | FFmpeg não instalado / fora do `PATH` | §2.4 (Windows) ou §3.5 (Linux) |
 | Build Tools em falta (Windows) | Rust precisa do compilador C da Microsoft | Instala o Visual Studio 2022 Build Tools com “Desenvolvimento para desktop com C++” (§2.2) |
+
+---
+
+## 8. Instalador unificado da suíte (para os colegas da emissora)
+
+Este guia acima é para instalar a partir do código (desenvolvimento).
+Para **usar** o programa, não é preciso compilar nada: há instaladores
+prontos na aba **Releases** do GitHub.
+
+- **Instalar os 3 programas de uma só vez:** descarregue
+  `AutomacaoRadio-0.1.0-Windows-x64.exe` (Windows) ou
+  `automacao-radio-0.1.0-linux.tar.gz` (Linux) na Release da suíte, em
+  https://github.com/therobertojr/play-it/releases — guia completo em
+  `instalador/README.md` neste repositório.
+- **Instalar só o Play It!:** o `.msi` (Windows) ou o `.deb` (Linux)
+  desta app, na mesma Release.
+
+O instalador unificado não é assinado por certificado de código: no
+Windows aparece o aviso do SmartScreen ("editor desconhecido") — é
+esperado; clique em "Mais informações" e depois em "Executar mesmo
+assim".
