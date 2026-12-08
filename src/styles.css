@@ -54,7 +54,6 @@
   --vinheta: #2563eb;
   --trilha: #ea580c;
   --hora-certa: #475569;
-  --temperatura: #0891b2;
   --texto-ao-vivo: #7c3aed;
   --pausa: #6b7280;
   --raio: 12px;
@@ -486,9 +485,6 @@ input[type="checkbox"] {
 .lista li.tipo-hora_certa {
   border-left-color: var(--hora-certa);
 }
-.lista li.tipo-temperatura {
-  border-left-color: var(--temperatura);
-}
 .lista li.tipo-texto {
   border-left-color: var(--texto-ao-vivo);
 }
@@ -528,9 +524,6 @@ input[type="checkbox"] {
 .etiqueta-hora-certa,
 .etiqueta-hora {
   --etiqueta-cor: var(--hora-certa);
-}
-.etiqueta-temperatura {
-  --etiqueta-cor: var(--temperatura);
 }
 .etiqueta-texto {
   --etiqueta-cor: var(--texto-ao-vivo);
