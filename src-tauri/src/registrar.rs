@@ -1,6 +1,6 @@
-// Play It! — Registrar (equivalente ao Ligacao.exe do Playlist Digital).
+// Play It! — Registrar (menu de contexto "Registrar no Play It!").
 //
-// Guia §11.4: o `Ligacao.exe`, corrido uma vez, escreve no registo do
+// O Registrar, corrido uma vez com --install, escreve no registo do
 // Windows um verbo de contexto; depois, botão direito num áudio →
 // "Registrar" → o spot fica registado para o PC do ar.
 //
@@ -216,7 +216,7 @@ fn json_texto(valor: &str) -> String {
 }
 
 // ─── Windows ────────────────────────────────────────────────────────────
-// Verbo estático por utilizador (HKCU, sem admin), como o Ligacao.exe:
+// Verbo estático por utilizador (HKCU, sem admin):
 //   HKCU\Software\Classes\SystemFileAssociations\.mp3\shell\RegistrarPlayIt
 //     (valor por defeito) = "Registrar no Play It!"
 //     \command\(valor por defeito) = "\"<exe>\" register "%1""
