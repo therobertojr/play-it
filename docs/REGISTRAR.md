@@ -17,6 +17,7 @@ redação, com um clique no botão direito. Fonte: `guia-design-automacao-radio.
 7. [Comandos](#7-comandos)
 8. [Desinstalar](#8-desinstalar)
 9. [Limitações conhecidas](#9-limitações-conhecidas)
+10. [Tipo, código único e validade](#10-tipo-código-único-e-validade)
 
 ---
 
@@ -189,27 +190,23 @@ setx PLAYIT_ENTRADA "\\PC-DO-AR\Radio\Entrada\"
    Symphonia (Opus/WMA ficam sem duração aqui — o Play It! mede-as
    com o ffmpeg ao indexar) e escreve o sidecar
    `<ficheiro>.registro.json` ao lado do áudio, com o SHA-256, o
-   MD5, a duração, o tamanho, o instante do registo e `codigo: null`.
-   O Play It! (PC do ar) **vigia essa pasta e auto-indexa** o ficheiro:
-   lê o sidecar (sem precisar de decodificar outra vez), lê a ID3 e
-   atribui o **próximo código numérico** — mostrando depois o código
-   atribuído ao utilizador. O original é sempre preservado; a edição
-   de pontos (início/fim, fade) é não-destrutiva (metadados em SQLite,
+   MD5, a duração, o tamanho, o instante do registo, o **tipo**, o
+   **código** e a **validade** (ver §10). Os comerciais recebem o
+   próximo código numérico livre quando não se passa `--codigo`; os
+   outros tipos ficam sem código (resolvem-se pela pasta, por
+   sorteio). O registo vai também para o cadastro central
+   `registos.json` na pasta base da rádio — é esse ficheiro que o
+   Play It! lê para verificar a validade, sem precisar de decodificar
+   o áudio outra vez. O original é sempre preservado; a edição de
+   pontos (início/fim, fade) é não-destrutiva (metadados em SQLite,
    nunca reescrita do ficheiro).
 5. O código entra no mapa do dia como qualquer outro comercial
    (`06:00 VH, 55, …`).
 
-**Estado atual:** os passos 1–4 estão implementados
-(`src-tauri/src/registrar.rs`, função `registar_ficheiro()` — cópia
-para a pasta de entrada + SHA-256/MD5 + duração + sidecar
-`<ficheiro>.registro.json`). Falta a indexação no Play It! (ler o
-sidecar e atribuir o código — a leitura de ID3 e a atribuição do
-código são o próximo passo; até lá, o código é atribuído pelo
-operador ao dar entrada ao ficheiro, renomeando para
-`0055 - Cliente X.mp3` na pasta `Comerciais/`, por exemplo).
 Se o ficheiro já existir na entrada com o mesmo SHA-256, o Registrar
 não copia outra vez (já registado); se o conteúdo for diferente,
-guarda como `<nome>-2.<ext>`.
+guarda como `<nome>-2.<ext>`. Registar o mesmo ficheiro outra vez
+atualiza o cadastro (tipo, código, validade) em vez de duplicar.
 
 **Áudio do WhatsApp sem converter à mão (guia §11.2):** arrastar o
 ficheiro (`.ogg`/`.opus`, `.m4a`) diretamente para o Registrar. O
@@ -248,6 +245,45 @@ play-it --version                # mostra a versão
 play-it --help                   # mostra a ajuda
 ```
 
+### 7.1 `--register` com tipo, código e validade
+
+```bash
+play-it --register <ficheiro> [--tipo T] [--codigo C] [--valido-de ISO] [--valido-ate ISO]
+```
+
+As flags aceitam as duas formas, `--flag valor` e `--flag=valor`.
+`ISO` é uma data e hora em ISO 8601; sem fuso, lê-se como hora da
+emissora (`-03:00`).
+
+| Flag | O que faz | Se não passar |
+|---|---|---|
+| `--tipo T` | Tipo do ficheiro: `comercial`, `vinheta`, `locucao`, `musica`, `trilha` ou `texto` | Inferido da pasta de origem (`Comerciais/` → comercial, …); pastas desconhecidas dão `musica` |
+| `--codigo C` | Código único do ficheiro (1–10 caracteres, só `A–Z0–9`, sem colidir com `VH`/`VHC`/`HC`/`TEMP`) | Comerciais recebem o próximo código numérico livre (`0001`, `0002`, …); os outros tipos ficam sem código |
+| `--valido-de ISO` | Início da validade (data e hora) | Sem limite — veicula desde o registo |
+| `--valido-ate ISO` | Fim da validade (data e hora) | Sem limite — só para quando o código sai do mapa/grade |
+
+Exemplos:
+
+```bash
+# Spot com código 55, válido só em dezembro de 2026
+play-it --register spot.mp3 --tipo comercial --codigo 55 --valido-de 2026-12-01T00:00:00-03:00 --valido-ate 2026-12-31T23:59:59-03:00
+
+# Vinheta de verão com código próprio, sem validade
+play-it --register passagem1.mp3 --tipo vinheta --codigo VHTVP1
+
+# Comercial sem código: recebe o próximo número livre
+play-it --register spot-novo.mp3 --tipo comercial
+
+# Sem flags: tipo inferido da pasta, código automático se for comercial
+play-it --register spot.mp3
+```
+
+Um código já usado por outro ficheiro é recusado com erro claro
+(ver §10) — exceto entre comerciais, que podem partilhar código para
+o rodízio de spots do mesmo cliente. Uma data inválida, um tipo
+desconhecido ou o fim da validade antes do início também recusam o
+registo, sem copiar nada.
+
 `--register` sem ficheiro, ou com ficheiro inexistente, sai com erro e
 código de saída `1` (ficheiro em falta) ou `2` (uso errado):
 
@@ -275,13 +311,58 @@ play-it --uninstall
 - **Windows 11:** o item só aparece em “Mostrar mais opções”
   (menu clássico). O menu compacto moderno exigiria `IExplorerCommand` /
   app empacotada — fora do MVP (guia §11.4).
-- **Indexação automática (passo 4 do §5):** o sidecar
-  `<ficheiro>.registro.json` já é escrito pelo Registrar (SHA-256,
-  MD5, duração); falta o Play It! ler o sidecar, ler a ID3 e atribuir
-  o código numérico automaticamente.
-- **Código atribuído:** até a indexação existir, o código é atribuído
-  pelo operador ao dar entrada ao ficheiro (renomear para
-  `0055 - Cliente X.mp3` na pasta `Comerciais/`, por exemplo).
 - **Fila local automática:** o reenvio automático quando a rede volta
   ainda não existe — o ficheiro fica na pasta de entrada à espera de
   indexação (ver §6).
+
+---
+
+## 10. Tipo, código único e validade
+
+Cada ficheiro registado tem um **tipo**, um **código único** e uma
+**validade opcional** (ver `radio-core/docs/REGISTRO-FICHEIROS.md`).
+O cadastro vive em `registos.json` na pasta base da rádio, e o sidecar
+`<ficheiro>.registro.json` ao lado do áudio guarda os mesmos dados.
+Sidecars antigos (só com hash, duração e `codigo: null`) continuam a
+ler: o tipo é inferido da pasta e a validade fica vazia.
+
+### 10.1 Tipo
+
+`comercial` | `vinheta` | `locucao` | `musica` | `trilha` |
+`texto`. O tipo diz ao motor como o ficheiro se resolve (comercial por
+código numérico no mapa, vinheta em rodízio, …) e aparece no Gestor e
+no Make It!.
+
+### 10.2 Código único
+
+- 1 a 10 caracteres, só letras `A–Z` e números `0–9` (maiúsculas).
+- Não pode colidir com os reservados `VH` / `VHC` / `HC` / `TEMP`,
+  que são códigos de pastas, não de ficheiros.
+- **Um código por ficheiro** — com uma exceção: vários comerciais
+  podem partilhar o mesmo código, para o **rodízio** de spots do
+  mesmo cliente. Nesse caso, quando o mapa pede o código, o motor
+  sorteia entre os spots **válidos nesse momento** (ver §10.3).
+- Um ficheiro sem código resolve-se pela pasta, por sorteio (ex.: uma
+  vinheta avulsa). Os comerciais sem `--codigo` recebem o próximo
+  código numérico livre (`0001`–`9999`); os números comparam-se
+  ignorando os zeros à esquerda (`055` = `55`).
+
+### 10.3 Validade
+
+- **Sem validade marcada**, o ficheiro veicula desde o registo e só
+  para quando o código sai do mapa/grade (ou o registo é removido no
+  Gestor). A UI mostra “Sem validade — veicula desde o registo”.
+- **Com validade** (`--valido-de` e/ou `--valido-ate`), o motor **não
+  veicula o ficheiro fora do intervalo**: salta o item, regista o
+  motivo “fora da validade” no log de execução e segue para o próximo
+  item do mapa — sem parar o ar. Se todos os spots do rodízio
+  estiverem fora da validade, o item é saltado da mesma forma.
+- Os limites são incluídos: o ficheiro veicula no instante exato de
+  início e no instante exato de fim.
+- A validade edita-se no **Gestor** (secção “Ficheiros registados”):
+  tipo, código e datas com data e hora; a caixa “Sem validade”
+  limpa as duas datas. Remover o registo tira só o cadastro — o
+  ficheiro no disco fica intacto.
+- O **Make It!** mostra os ficheiros registados (tipo, código,
+  validade) na aba Cadastro de Códigos e avisa na validação do mapa
+  quando um código do mapa está fora da validade à hora atual.
