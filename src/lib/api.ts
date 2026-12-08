@@ -10,6 +10,10 @@
 //   motor_carregar_mapa, motor_estado, motor_log_csv, motor_tocar,
 //   motor_pausar, motor_retomar, motor_parar, motor_pular,
 //   motor_limpar_fila, motor_adicionar_manual, motor_botoneria,
+//   motor_mover_fila, motor_definir_volume_atual/fila,
+//   motor_definir_repetir_atual/fila, motor_disparar_pasta,
+//   listar_pastas, guardar_pastas, listar_icones,
+//   ler_config_layout, guardar_config_layout,
 //   motor_iniciar_audio, motor_parar_audio, motor_dispositivos,
 //   motor_gravar_mix, motor_renderizar_offline,
 //   carregar_mapa, registrar_execucao, versao_core
@@ -119,9 +123,92 @@ export function motorAdicionarManual(
   });
 }
 
-/** Dispara um código da botoneira (VH, 55, VHTVP1, …). */
-export function motorBotoneira(codigo: string): Promise<EstadoMotor | null> {
-  return invocar<EstadoMotor>("motor_botoneria", { codigo });
+/**
+ * Dispara um código da botoneira/Spaces (VH, 55, VHTVP1, …).
+ * `volume` (0–100) e `repetir` (loop) são os do botão que disparou.
+ */
+export function motorBotoneira(
+  codigo: string,
+  volume?: number,
+  repetir?: boolean,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_botoneria", { codigo, volume, repetir });
+}
+
+/** Reordena a fila do motor (`de` → `para`, 0 = próximo a ir ao ar). */
+export function motorMoverFila(de: number, para: number): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_mover_fila", { de, para });
+}
+
+/** Volume (0–100) do item no ar, aplicado já. */
+export function motorDefinirVolumeAtual(volume: number): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_definir_volume_atual", { volume });
+}
+
+/** Volume (0–100) de um item da fila, por índice (0 = próximo). */
+export function motorDefinirVolumeFila(indice: number, volume: number): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_definir_volume_fila", { indice, volume });
+}
+
+/** Liga/desliga o loop do item no ar. */
+export function motorDefinirRepetirAtual(repetir: boolean): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_definir_repetir_atual", { repetir });
+}
+
+/** Liga/desliga o loop de um item da fila, por índice (0 = próximo). */
+export function motorDefinirRepetirFila(indice: number, repetir: boolean): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_definir_repetir_fila", { indice, repetir });
+}
+
+/**
+ * Dispara uma pasta registada no Gestor (atalho do Spaces criado a
+ * partir de uma pasta): sorteia um ficheiro da pasta e insere-o a
+ * seguir ao item atual.
+ */
+export function motorDispararPasta(
+  codigo: string,
+  volume: number,
+  repetir: boolean,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_disparar_pasta", { codigo, volume, repetir });
+}
+
+/** Uma pasta de trabalho registada (Gestor / `pastas.json`). */
+export interface PastaRegistada {
+  codigo: string;
+  nome: string;
+  caminho: string;
+  tipo: string;
+  icone?: string | null;
+  comando?: string | null;
+}
+
+/** Lista as pastas registadas (`pastas.json` na pasta base). */
+export function listarPastas(pastaBase: string): Promise<PastaRegistada[] | null> {
+  return invocar<PastaRegistada[]>("listar_pastas", { pastaBase });
+}
+
+/** Guarda as pastas registadas em `pastas.json` na pasta base. */
+export function guardarPastas(
+  pastaBase: string,
+  pastas: PastaRegistada[],
+): Promise<void> {
+  return invocar<void>("guardar_pastas", { pastaBase, pastas }).then(() => undefined);
+}
+
+/** Ícones disponíveis na pasta `Icones` da pasta base. */
+export function listarIcones(pastaBase: string): Promise<string[] | null> {
+  return invocar<string[]>("listar_icones", { pastaBase });
+}
+
+/** Layout/preferências guardado no ficheiro local (`playit-layout.json`). */
+export function lerConfigLayout(): Promise<string | null> {
+  return invocar<string>("ler_config_layout");
+}
+
+/** Guarda o layout/preferências no ficheiro local. */
+export function guardarConfigLayout(conteudo: string): Promise<void> {
+  return invocar<void>("guardar_config_layout", { conteudo }).then(() => undefined);
 }
 
 /** Arranca a saída de áudio (cpal) e a thread produtora. */
