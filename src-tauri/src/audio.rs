@@ -1,76 +1,465 @@
-// Play It! — motor de áudio (ESQUELETO — Prompt 2).
+// play-it/src-tauri/src/audio.rs — Camada de áudio do Play It!.
 //
-// ⚠️ NÃO HÁ AQUI NENHUMA CHAMADA A cpal OU symphonia. Este ficheiro só
-// define o `trait` que o motor vai implementar, para que a UI e os
-// comandos Tauri possam ser escritos sem o motor existir. A implementação
-// real (Prompt 2) TEM de confirmar cada API na documentação oficial
-// (docs.rs/cpal, docs.rs/symphonia) antes de usar — nunca inventar uma
-// API de áudio (guia §8.5, AGENTS.md §3).
+// Arquitetura (guia §3.5, AGENTS.md §3):
+//   * O motor (`radio-core::PlayoutEngine`) é síncrono e thread-free.
+//   * Uma thread produtora chama `motor.renderizar()` em blocos e
+//     empurra o PCM para um `RingBuffer` (radio-core).
+//   * O callback do cpal SÓ drena o ring buffer: nunca aloca, nunca
+//     faz lock, nunca lê ficheiro. Se o ring estiver vazio, o callback
+//     devolve silêncio (o motor conta-o e dispara a emergência).
+//   * A mesma thread produtora alimenta o `Gravador` do mix bus,
+//     quando a gravação do mix estiver ligada (o Record It! reusa o
+//     mesmo módulo em radio-core).
 //
-// Regras duras do núcleo de áudio (guia §3.2, AGENTS.md §3):
-//   1. O callback de áudio NUNCA aloca, NUNCA faz lock, NUNCA lê ficheiros
-//      — só drena um ring buffer.
-//   2. A decodificação corre noutra thread; pré-carregar o início da
-//      próxima faixa (gapless).
-//   3. O `radio-core` nunca importa Tauri nem chama API de SO diretamente
-//      — tudo passa por um `trait` (`AudioSink`, `Clock`, `FileStore`).
-//   4. Falha de um ficheiro nunca para o ar: salta o item, regista no
-//      log, segue para o próximo.
-//
-// Decisões de stack já tomadas (guia §3.1, §11.2):
-//   - Saída: `cpal` (WASAPI no Windows, ALSA/PulseAudio/PipeWire no Linux),
-//     com um dispositivo por tipo (música / comercial / CUE / trilha).
-//   - Decodificação: Symphonia primeiro (MP3, FLAC, AAC-LC, Vorbis, WAV,
-//     MP4/M4A) + FFmpeg (LGPL, só decoders) ou `libopus` como fallback
-//     para Opus (áudio do WhatsApp) e WMA — o Symphonia não cobre bem
-//     esses dois.
-//   - DSP: crossfade com curvas, fade-in/out, normalização por ReplayGain,
-//     detector de silêncio e limiter no master — fora do callback.
+// Decodificação: Symphonia (radio-core) primeiro; para `.opus`/`.wma`
+// (que a Symphonia não cobre bem) o fallback é o `ffmpeg` externo
+// (`DecodificadorComFallback`), nunca dentro do radio-core.
 
-/// Amostra de áudio em ponto flutuante (o formato interno do mixer).
-pub type Amostra = f32;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use radio_core::decode::{decode_file, DecodeError, DecodedAudio};
+use radio_core::{
+    Decodificador, Gravador, PlayLogEntry, PlayoutEngine, QueueOrigin, RelogioSistema, RingBuffer,
+};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-/// Saída de áudio da plataforma (adaptador).
-///
-/// TODO(Prompt 2): implementar com `cpal` — UMA implementação por SO
-/// atrás deste trait (WASAPI no Windows, ALSA/Pulse/PipeWire no Linux).
-/// Confirmar os nomes na documentação do `cpal` antes de escrever.
-pub trait SaidaAudio {
-    /// Nome do dispositivo (ex.: "Placa 1 — Música").
-    fn nome_dispositivo(&self) -> &str;
-    /// Escreve amostras no dispositivo. Nunca bloqueia o callback.
-    fn escrever(&mut self, amostras: &[Amostra]);
+/// Decodificador do Play It!: Symphonia primeiro, `ffmpeg` como
+/// fallback para Opus/WMA. Devolve erro claro quando o `ffmpeg` não
+/// existe (PC do ar sem ffmpeg instalado).
+pub struct DecodificadorComFallback;
+
+impl DecodificadorComFallback {
+    pub fn ffmpeg_disponivel() -> bool {
+        Command::new("ffmpeg")
+            .arg("-version")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    }
+
+    /// Decodifica com o `ffmpeg` para PCM f32 intercalado, a 44100 Hz
+    /// estéreo (o motor reamostra para a taxa do dispositivo, se for
+    /// preciso). Lê o stdout inteiro (ficheiros de rádio são curtos);
+    /// o processo corre fora do callback de áudio.
+    fn decodificar_com_ffmpeg(caminho: &Path) -> Result<DecodedAudio, DecodeError> {
+        let saida = Command::new("ffmpeg")
+            .arg("-v")
+            .arg("error")
+            .arg("-i")
+            .arg(caminho)
+            .arg("-f")
+            .arg("f32le")
+            .arg("-ac")
+            .arg("2")
+            .arg("-ar")
+            .arg("44100")
+            .arg("-")
+            .output()
+            .map_err(|e| {
+                DecodeError::Corrompido(format!("não foi possível correr o ffmpeg: {e}"))
+            })?;
+        if !saida.status.success() {
+            return Err(DecodeError::Corrompido(format!(
+                "ffmpeg falhou em {}: {}",
+                caminho.display(),
+                String::from_utf8_lossy(&saida.stderr).trim()
+            )));
+        }
+        let bytes = saida.stdout;
+        if bytes.len() % 4 != 0 {
+            return Err(DecodeError::Corrompido(format!(
+                "saída do ffmpeg com tamanho inválido em {}",
+                caminho.display()
+            )));
+        }
+        let amostras: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| f32::from_le_bytes(*b))
+            .collect();
+        Ok(DecodedAudio {
+            sample_rate: 44100,
+            channels: 2,
+            samples: amostras,
+        })
+    }
 }
 
-/// Fonte de áudio decodificada (um ficheiro a tocar).
-///
-/// TODO(Prompt 2): implementar com Symphonia (+ FFmpeg/libopus para
-/// Opus e WMA). A decodificação corre numa thread separada e alimenta
-/// um ring buffer que o callback drena.
-pub trait FonteAudio {
-    /// Próximo bloco de amostras decodificadas; `None` = fim do ficheiro.
-    fn proximo_bloco(&mut self) -> Option<Vec<Amostra>>;
-    /// Taxa de amostragem do ficheiro (Hz).
-    fn taxa_amostragem(&self) -> u32;
-    /// Número de canais (1 = mono, 2 = estéreo).
-    fn canais(&self) -> u16;
+impl Decodificador for DecodificadorComFallback {
+    fn decodificar(&self, caminho: &Path) -> Result<DecodedAudio, DecodeError> {
+        match decode_file(caminho) {
+            Ok(audio) => Ok(audio),
+            Err(DecodeError::PrecisaFallbackExterno { mensagem, .. }) => {
+                let _ = mensagem;
+                if !Self::ffmpeg_disponivel() {
+                    return Err(DecodeError::PrecisaFallbackExterno {
+                        extensao: caminho
+                            .extension()
+                            .map(|e| e.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                        mensagem: "ficheiro Opus/WMA e o ffmpeg não está instalado; \
+                         instale o ffmpeg ou converta o ficheiro"
+                            .to_string(),
+                    });
+                }
+                Self::decodificar_com_ffmpeg(caminho)
+            }
+            Err(outro) => Err(outro),
+        }
+    }
 }
 
-/// Motor de playout (o coração — Prompt 2).
+/// Estado do runtime de áudio do Play It!, guardado em `EstadoApp`.
 ///
-/// TODO(Prompt 2): implementar em `radio-core` (não aqui — o core é
-/// Rust puro, sem Tauri). Este trait só documenta o que o motor tem de
-/// saber fazer (guia §4.2): fila ordenada, crossfade configurável,
-/// pontos não-destrutivos (`CuePoints`), pré-carregamento da próxima
-/// faixa, detector de silêncio e playlist de emergência.
-pub trait MotorPlayout {
-    /// Coloca o motor a tocar a fila (a partir do item atual).
-    fn tocar(&mut self);
-    /// Pausa o ar (o silêncio NÃO conta como pausa: o detector de
-    /// silêncio continua ativo).
-    fn pausar(&mut self);
-    /// Pula para o próximo item da fila.
-    fn pular(&mut self);
-    /// Para o ar e limpa a fila.
-    fn parar(&mut self);
+/// O `cpal::Stream` NÃO é `Send`, por isso vive dentro da thread de
+/// áudio (é ela que o cria, o toca e o larga). Esta struct só guarda
+/// o que é partilhável entre threads: o anel, a flag de paragem, o
+/// gravador de mix e o nome do dispositivo. Tudo o resto (o stream,
+/// o callback) fica na thread — nunca atravessa threads.
+pub struct RuntimeAudio {
+    /// Anel partilhado entre a thread produtora e o callback do cpal.
+    pub anel: Arc<RingBuffer>,
+    /// Thread de áudio (dona do stream; motor → anel [+ gravador]).
+    produtor: Option<JoinHandle<()>>,
+    parar_produtor: Arc<AtomicBool>,
+    /// Gravador do mix bus, partilhado com a thread de áudio.
+    gravador_mix: Arc<Mutex<Option<Gravador>>>,
+    pub dispositivo: Option<String>,
+}
+
+impl RuntimeAudio {
+    pub fn novo() -> Self {
+        Self {
+            anel: Arc::new(RingBuffer::novo(1 << 18)),
+            produtor: None,
+            parar_produtor: Arc::new(AtomicBool::new(false)),
+            gravador_mix: Arc::new(Mutex::new(None)),
+            dispositivo: None,
+        }
+    }
+
+    pub fn a_tocar(&self) -> bool {
+        self.produtor.is_some()
+    }
+
+    /// Arranca a thread de áudio: ela cria o stream de saída do cpal
+    /// (e é dona dele até parar), arranca o callback e produz o PCM
+    /// do motor para o anel.
+    ///
+    /// O callback só drena o anel. O formato usado é o formato
+    /// nativo do dispositivo (f32, i16 ou u16); o buffer temporário
+    /// da conversão vive no fecho do callback, sem alocação por
+    /// chamada.
+    pub fn iniciar(&mut self, motor: Arc<Mutex<PlayoutEngine>>) -> Result<String, String> {
+        if self.produtor.is_some() {
+            return Ok("o áudio já está a correr".to_string());
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Result<(String, u32, u16), String>>();
+        let anel = Arc::clone(&self.anel);
+        let parar = Arc::clone(&self.parar_produtor);
+        let gravador_prod = Arc::clone(&self.gravador_mix);
+        let motor_prod = Arc::clone(&motor);
+        let handle = std::thread::Builder::new()
+            .name("play-it-audio".to_string())
+            .spawn(move || {
+                let resultado =
+                    iniciar_stream_e_produzir(anel, parar, gravador_prod, motor_prod, tx);
+                if let Err(e) = resultado {
+                    eprintln!("[play-it] thread de áudio terminou com erro: {e}");
+                }
+            })
+            .map_err(|e| format!("não foi possível arrancar a thread de áudio: {e}"))?;
+
+        // A thread informa o dispositivo/taxa/canais (ou o erro) em
+        // poucos segundos; sem resposta, desistir.
+        match rx.recv_timeout(Duration::from_secs(10)) {
+            Ok(Ok((nome, taxa, canais))) => {
+                // Sincronizar a taxa do motor com a do dispositivo,
+                // para o renderizado sair à taxa certa sem
+                // reamostragem no callback.
+                if let Ok(mut m) = motor.lock() {
+                    m.definir_saida(taxa, canais);
+                }
+                self.produtor = Some(handle);
+                self.dispositivo = Some(nome.clone());
+                Ok(format!(
+                    "áudio a correr em {nome} ({taxa} Hz, {canais} canais)"
+                ))
+            }
+            Ok(Err(e)) => {
+                let _ = handle.join();
+                Err(e)
+            }
+            Err(_) => {
+                self.parar_produtor.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                self.parar_produtor.store(false, Ordering::Relaxed);
+                Err("tempo esgotado a abrir o dispositivo de áudio".to_string())
+            }
+        }
+    }
+
+    /// Para a thread de áudio (o stream é largado dentro dela). O
+    /// motor fica intacto (a fila e o log não se perdem).
+    pub fn parar(&mut self) {
+        self.parar_produtor.store(true, Ordering::Relaxed);
+        if let Some(handle) = self.produtor.take() {
+            let _ = handle.join();
+        }
+        self.parar_produtor.store(false, Ordering::Relaxed);
+        self.dispositivo = None;
+    }
+
+    /// Liga/desliga a gravação do mix bus (o PCM que sai do motor).
+    /// A gravação só corre com o áudio ligado.
+    pub fn gravar_mix(
+        &mut self,
+        ligar: bool,
+        pasta: PathBuf,
+        corte_ms: u64,
+    ) -> Result<String, String> {
+        if ligar {
+            if self.produtor.is_none() {
+                return Err(
+                    "ligue o áudio primeiro (motor_iniciar_audio) para gravar o mix".to_string(),
+                );
+            }
+            let gravador = Gravador::novo(
+                radio_core::ConfigGravacao {
+                    fonte: "mix".to_string(),
+                    corte_ms,
+                    pasta,
+                    ..Default::default()
+                },
+                Box::new(RelogioSistema::default()),
+            );
+            if let Ok(mut g) = self.gravador_mix.lock() {
+                *g = Some(gravador);
+            }
+            Ok("gravação do mix ligada".to_string())
+        } else {
+            let agora_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let mut resumo = String::from("gravação do mix desligada (nenhum segmento)");
+            if let Ok(mut g) = self.gravador_mix.lock() {
+                if let Some(mut grav) = g.take() {
+                    if let Ok(Some(seg)) = grav.fechar(agora_ms) {
+                        resumo = format!(
+                            "gravação do mix desligada; segmento {} ({} ms, sha256 {})",
+                            seg.caminho.display(),
+                            seg.duracao_ms,
+                            seg.sha256
+                        );
+                    }
+                }
+            }
+            Ok(resumo)
+        }
+    }
+}
+
+/// Corpo da thread de áudio: cria o stream do cpal (e é dona dele),
+/// informa o dispositivo/taxa/canais pelo canal e produz o PCM do
+/// motor para o anel até receber a ordem de paragem.
+///
+/// O `cpal::Stream` não é `Send` — por isso é criado e largado
+/// dentro desta thread, nunca noutra.
+fn iniciar_stream_e_produzir(
+    anel: Arc<RingBuffer>,
+    parar: Arc<AtomicBool>,
+    gravador_mix: Arc<Mutex<Option<Gravador>>>,
+    motor: Arc<Mutex<PlayoutEngine>>,
+    tx: std::sync::mpsc::Sender<Result<(String, u32, u16), String>>,
+) -> Result<(), String> {
+    let host = cpal::default_host();
+    let dispositivo = host
+        .default_output_device()
+        .ok_or_else(|| "nenhum dispositivo de saída de áudio encontrado".to_string())?;
+    let nome_dispositivo = dispositivo
+        .name()
+        .unwrap_or_else(|_| "dispositivo de saída".to_string());
+    let config_suportada = dispositivo
+        .default_output_config()
+        .map_err(|e| format!("não foi possível obter a configuração de saída: {e}"))?;
+    let taxa = config_suportada.sample_rate().0;
+    let canais = config_suportada.channels();
+    let formato = config_suportada.sample_format();
+    let stream_config = config_suportada.config();
+    let erro_cb = |err| eprintln!("[play-it] erro no stream de áudio: {err}");
+
+    // O stream vive nesta função (e é largado no fim dela). O
+    // callback só drena o anel — nunca aloca, nunca faz lock, nunca
+    // lê ficheiro.
+    let stream = match formato {
+        cpal::SampleFormat::F32 => {
+            let anel_cb = Arc::clone(&anel);
+            dispositivo
+                .build_output_stream(
+                    &stream_config,
+                    move |dados: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                        anel_cb.drenar(dados);
+                    },
+                    erro_cb,
+                    None,
+                )
+                .map_err(|e| format!("não foi possível abrir o stream de áudio: {e}"))?
+        }
+        cpal::SampleFormat::I16 => {
+            let anel_cb = Arc::clone(&anel);
+            let mut temp: Vec<f32> = Vec::new();
+            dispositivo
+                .build_output_stream(
+                    &stream_config,
+                    move |dados: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                        if temp.len() != dados.len() {
+                            temp.resize(dados.len(), 0.0);
+                        }
+                        anel_cb.drenar(&mut temp);
+                        for (saida, entrada) in dados.iter_mut().zip(temp.iter()) {
+                            *saida = (entrada.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                        }
+                    },
+                    erro_cb,
+                    None,
+                )
+                .map_err(|e| format!("não foi possível abrir o stream de áudio: {e}"))?
+        }
+        cpal::SampleFormat::U16 => {
+            let anel_cb = Arc::clone(&anel);
+            let mut temp: Vec<f32> = Vec::new();
+            dispositivo
+                .build_output_stream(
+                    &stream_config,
+                    move |dados: &mut [u16], _: &cpal::OutputCallbackInfo| {
+                        if temp.len() != dados.len() {
+                            temp.resize(dados.len(), 0.0);
+                        }
+                        anel_cb.drenar(&mut temp);
+                        for (saida, entrada) in dados.iter_mut().zip(temp.iter()) {
+                            *saida =
+                                ((entrada.clamp(-1.0, 1.0) + 1.0) * 0.5 * u16::MAX as f32) as u16;
+                        }
+                    },
+                    erro_cb,
+                    None,
+                )
+                .map_err(|e| format!("não foi possível abrir o stream de áudio: {e}"))?
+        }
+        outro => {
+            let erro = format!("formato de amostra não suportado pelo Play It!: {outro:?}");
+            let _ = tx.send(Err(erro.clone()));
+            return Err(erro);
+        }
+    };
+    stream
+        .play()
+        .map_err(|e| format!("não foi possível iniciar o stream de áudio: {e}"))?;
+    let _ = tx.send(Ok((nome_dispositivo, taxa, canais)));
+
+    // Produção: renderiza o motor em blocos e empurra para o anel;
+    // quando o anel está cheio, dorme. Também alimenta o gravador
+    // de mix, quando ligado.
+    let bloco_frames = 4096usize;
+    loop {
+        if parar.load(Ordering::Relaxed) {
+            break;
+        }
+        if anel.livre() > bloco_frames * 2 {
+            let amostras = {
+                let mut m = match motor.lock() {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+                m.precarregar_proximo();
+                m.renderizar(bloco_frames)
+            };
+            if let Ok(mut g) = gravador_mix.lock() {
+                if let Some(grav) = g.as_mut() {
+                    let _ = grav.escrever(
+                        &amostras,
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0),
+                    );
+                }
+            }
+            anel.empurrar(&amostras);
+        } else {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    Ok(())
+}
+
+/// Renderiza o motor, sem hardware, para um ficheiro WAV — útil
+/// para testar o motor e o mapa do dia neste VM sem som.
+///
+/// Devolve o caminho do segmento gravado, o seu SHA-256 e a duração.
+pub fn renderizar_offline(
+    motor: &mut PlayoutEngine,
+    segundos: u64,
+    pasta_saida: &Path,
+) -> Result<(PathBuf, String, u64), String> {
+    let taxa = motor.taxa_amostragem() as u64;
+    let canais = motor.canais().max(1) as u64;
+    let frames_por_bloco = 4096usize;
+    let total_frames = (segundos * taxa) as usize;
+    let mut gravador = Gravador::novo(
+        radio_core::ConfigGravacao {
+            fonte: "offline".to_string(),
+            corte_ms: u64::MAX,
+            pasta: pasta_saida.to_path_buf(),
+            ..Default::default()
+        },
+        Box::new(RelogioSistema::default()),
+    );
+    let mut escritos = 0usize;
+    while escritos < total_frames {
+        let resto = total_frames - escritos;
+        let bloco = motor.renderizar(frames_por_bloco.min(resto));
+        // O relógio do Gravador é monotónico e vem de quem escreve:
+        // calcular a partir dos frames escritos (não acumular ms por
+        // bloco, que perde ~0,9 ms por bloco na divisão inteira).
+        let relogio_ms = (escritos as u64 * 1000) / taxa;
+        gravador
+            .escrever(&bloco, relogio_ms)
+            .map_err(|e| format!("erro a gravar o render offline: {e}"))?;
+        escritos += bloco.len() / canais as usize;
+    }
+    let relogio_final_ms = (escritos as u64 * 1000) / taxa;
+    let segmento = gravador
+        .fechar(relogio_final_ms)
+        .map_err(|e| format!("erro a fechar o render offline: {e}"))?
+        .ok_or_else(|| "o render offline não produziu nenhum segmento".to_string())?;
+    Ok((segmento.caminho, segmento.sha256, segmento.duracao_ms))
+}
+
+/// Uma entrada de log para registar execuções manuais.
+pub fn entrada_manual(
+    titulo: &str,
+    hora_iso: &str,
+    origem: QueueOrigin,
+    operador: &str,
+) -> PlayLogEntry {
+    PlayLogEntry {
+        started_at: hora_iso.to_string(),
+        ended_at: None,
+        track_code: None,
+        title_snapshot: titulo.to_string(),
+        artist_snapshot: String::new(),
+        sha256_snapshot: None,
+        item_type: "manual".to_string(),
+        origin: origem,
+        operator: operador.to_string(),
+        aired: true,
+        cut_reason: None,
+    }
 }
