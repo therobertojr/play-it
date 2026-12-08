@@ -1,0 +1,33 @@
+# Play It! — dependências e artefactos gerados
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Tauri / Rust
+src-tauri/target/
+src-tauri/gen/
+src-tauri/*.dll
+src-tauri/*.so
+
+# Logs e sistema
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editores
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+
+# Estado local do operador (não vai para o repo)
+radio.db
+radio.db-journal
+pastas.json
+nowplaying.json
+nowplaying.txt
+Gravacoes/
+Entrada/
