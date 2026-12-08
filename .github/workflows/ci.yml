@@ -1,0 +1,74 @@
+name: CI — Play It!
+
+# Build e teste em Windows + Linux, a partir do mesmo código (guia §3.1).
+# O build completo de Tauri exige as dependências de sistema listadas em
+# docs/INSTALACAO.md — no Linux, instaladas no passo "Dependências Tauri".
+#
+# ATENÇÃO: o `cargo test` / `cargo build` do src-tauri depende do crate
+# `radio-core` via git (https://github.com/therobertojr/radio-core,
+# branch main). Enquanto esse repositório não existir / não for público,
+# o passo de Rust falha na resolução da dependência — ver README.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Rust estável
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Dependências Tauri (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            pkg-config \
+            libgtk-3-dev
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Build frontend
+        run: npm run build
+
+      - name: cargo test (src-tauri)
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build Tauri
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          # Windows gera .msi; Linux gera .deb e .AppImage
+          # (ver src-tauri/tauri.conf.json > bundle.targets).
+          args: --verbose
+
+      - name: Upload instaladores
+        uses: actions/upload-artifact@v4
+        with:
+          name: play-it-${{ matrix.os }}
+          path: src-tauri/target/release/bundle/
+          if-no-files-found: error
