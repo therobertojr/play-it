@@ -5,10 +5,9 @@ rádio do Roberto: toca a programação da emissora 24 horas por dia, 7 dias
 por semana, com ou sem operador, no **Windows 10/11 e no Linux
 (Ubuntu/Debian)** — sempre **offline**.
 
-O operador não precisa reaprender rádio: o Play It! copia o vocabulário,
-os fluxos e os atalhos mentais do **Playlist Digital** (Playlist
-Solutions), do **Sysrad** (YoungTech) e do **Áudio Master** (Access Web).
-Quem já operou um deles opera o Play It! no primeiro dia.
+O operador não precisa reaprender rádio: o Play It! usa o vocabulário,
+os fluxos e os atalhos mentais habituais de quem já operou automação de
+rádio. Quem já operou um sistema destes opera o Play It! no primeiro dia.
 
 > Fonte da verdade do projeto: `../guia-design-automacao-radio.md`
 > (§§3, 4 e 5.1) e `../AGENTS.md`. Em caso de conflito, **o guia vence**.
@@ -25,10 +24,12 @@ Quem já operou um deles opera o Play It! no primeiro dia.
 6. [Instalação e execução](#6-instalação-e-execução)
 7. [Primeiro uso — passo a passo](#7-primeiro-uso--passo-a-passo)
 8. [O radio-core (dependência)](#8-o-radio-core-dependência)
-9. [Registrar no menu de contexto (Ligacao.exe)](#9-registrar-no-menu-de-contexto-ligacaoexe)
+9. [Registrar no menu de contexto](#9-registrar-no-menu-de-contexto)
 10. [Estado atual — o que é scaffold, o que é real](#10-estado-atual--o-que-é-scaffold-o-que-é-real)
 11. [Testes e CI](#11-testes-e-ci)
 12. [Licença](#12-licença)
+13. [Barra de ferramentas, Spaces, layout e Gestor](#13-barra-de-ferramentas-spaces-layout-e-gestor)
+14. [Temas — claro por omissão, personalizável](#14-temas--claro-por-omissão-personalizável)
 
 ---
 
@@ -51,13 +52,12 @@ Serve para:
   e para o comprovante de anunciante (guia §6).
 - **Não parar nunca** — ficheiro em falta ou corrompido é saltado e
   registado, nunca congela a fila; silêncio prolongado dispara a
-  playlist de emergência (guia §4.3).
+  lista de emergência (guia §4.3).
 
 Não serve para (fora do escopo — guia §5.3):
 
 - Gestão comercial/financeira (contratos, faturamento, boletos,
-  comissões) — isso é o **Make It! / Sysrad Manager** (fase 2 ou sistema
-  à parte).
+  comissões) — isso é o **Make It!** (fase 2 ou sistema à parte).
 - Rádio Visual (OBS/vMix), RDS físico e rede matriz/afiliada — fase 2.
 - Gerar a grade musical e o mapa comercial — isso é o **Make It!**,
   que é **opcional** (ver secção 5).
@@ -74,7 +74,7 @@ Não serve para (fora do escopo — guia §5.3):
    chave: `0055 - Cliente X.mp3` é o comercial `55`) e monta a fila do dia.
 3. Às 06:00, toca a vinheta `VH`, os comerciais `55`, `23`… e a vinheta
    de hora certa `VHC` com a hora certa `HC`. Quando a fila esvazia,
-   sorteia músicas da pasta (ou toca a playlist de emergência).
+   sorteia músicas da pasta (ou toca a lista de emergência).
 4. Tudo o que vai ao ar fica no log de execução (Blocos Executados).
 
 ---
@@ -123,13 +123,13 @@ play-it/
 ├── index.html
 ├── src/
 │   ├── main.tsx                  arranque React
-│   ├── App.tsx                   tela inicial: No Ar + fila + botoneira +
-│   │                             Blocos Executados + pastas
-│   ├── styles.css                modo dark de estúdio (por defeito)
+│   ├── App.tsx                   tela inicial: No Ar + fila + Spaces +
+│   │                             Blocos Executados + pastas + Gestor
+│   ├── styles.css                tema claro por omissão, por variáveis CSS
 │   ├── components/
 │   │   ├── NoAr.tsx              painel "No Ar" (grande)
 │   │   ├── Fila.tsx              fila do dia, cor por tipo
-│   │   ├── Botoneira.tsx         QuickStart, abas por utilizador
+│   │   ├── Botoneira.tsx         Spaces, abas por utilizador
 │   │   ├── BlocosExecutados.tsx  auditoria do que já foi ao ar
 │   │   └── Pastas.tsx            pastas registadas + busca instantânea
 │   └── lib/
@@ -150,13 +150,13 @@ play-it/
 ├── fixtures/
 │   ├── audio/                    áudios CURTOS de teste (tons senoidais 2 s)
 │   └── mapas/
-│       └── 2026-12-08-seg.txt   mapa 06:00–08:00 do manual do Playlist Digital 5
+│       └── 2026-12-08-seg.txt   mapa de exemplo 06:00–08:00
 ├── docs/
 │   ├── INSTALACAO.md             pré-requisitos e instalação passo a passo
 │   ├── EXECUCAO.md               dev, produção, instalador, problemas comuns
 │   ├── ARQUITETURA.md            arquitetura, contrato com o core, decisões
 │   ├── FORMATO-TXT.md            gramática do mapa/grade .txt
-│   └── REGISTRAR.md              Registrar.exe (equivalente ao Ligacao.exe)
+│   └── REGISTRAR.md              Registrar no menu de contexto
 └── .github/workflows/ci.yml      CI Windows + Linux
 ```
 
@@ -176,8 +176,7 @@ ficheiro `.txt` — a GUI é só um editor mais confortável do mesmo ficheiro.
 - Se o Make It! estiver instalado, ele gera **o mesmo ficheiro** — e o
   Play It! lê-o sem qualquer conversão.
 
-Gramática completa (com o exemplo 06:00–08:00 do manual do Playlist
-Digital 5): [`docs/FORMATO-TXT.md`](docs/FORMATO-TXT.md).
+Gramática completa (com o exemplo 06:00–08:00): [`docs/FORMATO-TXT.md`](docs/FORMATO-TXT.md).
 
 ```
 06:00 VH, 55, 23, VH, 62, 12, VH, 42, VHC, HC
@@ -222,11 +221,12 @@ Detalhe de execução, primeiro uso e solução de problemas:
 1. Instala as dependências ([`docs/INSTALACAO.md`](docs/INSTALACAO.md)).
 2. Corre `npm run tauri dev`.
 3. Na tela inicial, carrega o mapa de exemplo com o botão
-   **“Carregar mapa do dia (.txt)”** — lê
-   `fixtures/mapas/2026-12-08-seg.txt` (o exemplo 06:00–08:00 do manual
-   do Playlist Digital 5).
-4. Explora a botoneira (abas Vinhetas / Comerciais / Efeitos /
-   Hora certa), os Blocos Executados e a busca de pastas.
+   **“Carregar mapa”** na barra de ferramentas — lê
+   `fixtures/mapas/2026-12-08-seg.txt` (o exemplo 06:00–08:00).
+4. Explora os Spaces (abas Vinhetas / Comerciais / Efeitos /
+   Hora certa), os Blocos Executados e a busca de pastas. Abre o
+   Gestor (botão na barra de ferramentas) para registar uma pasta e
+   criar o atalho no Spaces.
 5. Regista um áudio de teste com o Registrar — ver
    [`docs/REGISTRAR.md`](docs/REGISTRAR.md).
 
@@ -280,10 +280,9 @@ Se precisares de algo que o core não tem, **não inventes**: deixa um
 
 ---
 
-## 9. Registrar no menu de contexto (Ligacao.exe)
+## 9. Registrar no menu de contexto
 
-O equivalente ao `Ligacao.exe` do Playlist Digital (guia §11.4): corrido
-uma vez, regista **“Registrar no Play It!”** no menu de contexto do
+O Registrar (guia §11.4): corrido uma vez, regista **“Registrar no Play It!”** no menu de contexto do
 Windows; depois, botão direito num áudio → “Registrar” → o spot vai para
 a pasta de entrada do PC do ar e é auto-indexado com o próximo código.
 
@@ -304,7 +303,7 @@ Linux: script Nautilus + ServiceMenu Dolphin):
 
 | Peça | Estado |
 |---|---|
-| UI React (No Ar, fila, botoneira, Blocos Executados, pastas) | ✅ Real e funcional (estado local + fallback de exemplo); `npm run build` verificado |
+| UI React (No Ar, fila, Spaces, Blocos Executados, pastas, Gestor, toolbar, layout travável) | ✅ Real e funcional (estado local + fallback de exemplo); `npm run build` verificado |
 | Comandos Tauri finos (`carregar_mapa`, `fila_*`, `obter_fila`, `registrar_execucao`, `versao_core`) | ✅ Escritos, delegam ao core — **por verificar com `cargo check`** (o core ainda não publicou; ver abaixo) |
 | Parser do mapa `.txt` | 🔶 No `radio-core` (em paralelo); o Play It! só o chama |
 | Motor de áudio (cpal/symphonia, crossfade, silêncio) | ⏳ Esqueleto em `src-tauri/src/audio.rs` — **Prompt 2** |
@@ -346,3 +345,127 @@ fixtures/audio/spot-0055-teste.wav  660 Hz, 2 s  (comercial de código 55)
 ## 12. Licença
 
 MIT — ver [`LICENSE`](LICENSE).
+
+---
+
+## 13. Barra de ferramentas, Spaces, layout e Gestor
+
+- **Barra de ferramentas** fixa no topo com todas as ações: Tocar,
+  Pausar/Retomar, Pular, Parar, Carregar mapa, Limpar fila, Ligar/
+  Desligar áudio, Gravar mix, Render offline, Registar execução,
+  Reiniciar interface, Gestor, Travar layout e Repor layout.
+- **Spaces** (botoneira de acesso rápido): cada botão tem volume
+  próprio (0–100%) e pode ser marcado como loop (trilhas). O volume e
+  o loop aplicam-se no motor (ganho por item, `radio-core`).
+- **Fila de execução**: secção de já executados (0–20, omissão 5),
+  futuro configurável (1–24 h, omissão 6 h), reordenação por setas ou
+  arrastar (vale no motor) e botão “Voltar ao agora”.
+- **Layout personalizável e travável**: mover/ocultar painéis; travar
+  para ninguém desarrumar. Guarda em `localStorage`
+  (`playit-layout-v1`) e em `playit-layout.json` na pasta de
+  configuração da app.
+- **Reiniciar interface**: re-lê estado, log, mapa e pastas sem parar
+  o áudio nem limpar a fila.
+- **Gestor**: cadastro de pastas de trabalho dentro do Play It!
+  (título, categoria, código, ícone), com atalho para o Spaces num só
+  passo e sem reiniciar. Só administradores mexem nas pastas (o login
+  ainda não está ligado à UI — há um interruptor provisório). Persiste
+  em `pastas.json`, o mesmo ficheiro que o Make It! lê.
+
+Detalhe completo (incluindo categorias, pendências e onde fica cada
+ficheiro): [`docs/EXECUCAO.md`](docs/EXECUCAO.md) §§8–10.
+
+---
+
+## 14. Temas — claro por omissão, personalizável (Material Design 3)
+
+A pele da suíte segue o **Material Design 3** (Material You, do
+Google — diretrizes em <https://m3.material.io>): papéis de cor,
+escala tipográfica, formas consistentes e componentes Material. A
+lógica de playout continua a do estudo de automação (tudo numa só
+tela, No Ar + Próximo no topo, fila densa, log adjacente) — só a
+pele é Material: superfícies claras, divisores de 1 px, elevação
+suave em vez de bordas grossas, sem gradientes chamativos, sem
+roxo/azul neon em tudo.
+
+**Tokens de cor (papéis Material)** — tema claro, o padrão:
+
+| Papel | Valor (claro) | Uso |
+|---|---|---|
+| `primary` | `#2563EB` | Destaque, seleção, foco, botões preenchidos |
+| `on-primary` | `#FFFFFF` | Texto/ícone sobre o primary |
+| `primary-container` | `#DBEAFE` | Fundo tonal (abas ativas) |
+| `on-primary-container` | `#1E3A8A` | Texto sobre o container |
+| `secondary` | `#475569` | Elementos secundários |
+| `tertiary` | `#15803D` | Tocando / próximo / ok (verde) |
+| `surface` | `#F2F3F5` | Fundo da aplicação |
+| `surface-container` | `#FFFFFF` | Fundo dos painéis (cards) |
+| `surface-variant` | `#E8EAED` | Inputs, botões, barras |
+| `on-surface` | `#1A1D21` | Texto principal |
+| `on-surface-variant` | `#5A636C` | Texto secundário |
+| `outline` | `#D9DEE3` | Bordas e divisores (1 px) |
+| `error` | `#DC2626` | “No ar” / erro — só para isto |
+
+Os mesmos papéis existem nos temas Escuro, Estúdio (escuro
+azulado) e Alto contraste, com valores próprios — ver
+`src/lib/tema.ts` (`TEMAS_EMBUTIDOS`). O CSS lê os papéis como
+variáveis `--md-primary`, `--md-surface`, … (com variáveis de
+compatibilidade `--fundo`, `--fundo-painel`, …). **Os outros módulos
+da suíte devem reutilizar estes papéis e valores** — é o que faz a
+suíte parecer uma só família.
+
+**Temas embutidos** (seletor “Tema” na barra de ferramentas):
+
+| Tema | Descrição |
+|---|---|
+| Claro | O padrão — fundo claro, painéis brancos. |
+| Escuro | Esquema escuro Material, para estúdio com pouca luz. |
+| Estúdio | Escuro azulado, pensado para o monitor do ar. |
+| Alto contraste | Texto preto sobre branco, bordas pretas. |
+| Personalizado | As cores escolhidas pelo operador (ver abaixo). |
+
+**Personalizar cores** — o botão “Personalizar cores” na barra de
+ferramentas abre o painel de cores, que expõe os **papéis Material**
+(primary, primary-container, secondary, tertiary, surface,
+surface-container, on-surface, on-surface-variant, outline, error) —
+não cores avulsas sem nome. Cada mudança aplica-se logo à tela
+(pré-visualização imediata) e fica guardada; `on-primary` e
+`on-primary-container` derivam-se do primary pelo contraste.
+“Repor padrões” volta às cores do tema claro.
+
+**Tipografia (escala Material, fonte de sistema):** relógio =
+display (26 px, bold, tabular); título no ar = title large (17 px,
+bold); rótulos de painel = label large (11 px, caixa alta); corpo =
+body medium (13 px); botões = label large (500). Números tabulares
+em todos os tempos e no relógio.
+
+**Formas (uma escala, em toda a suíte):** listas densas 4 px,
+chips/inputs/botões pequenos 8 px, cards/painéis 12 px, botões de
+ação em pill (999 px). Elevação suave (`0 1px 2px` nos cards,
+`0 4px 8px` no FAB) — nunca sombras pesadas.
+
+**Componentes Material:** botões filled (primário), outlined e
+text; chips de tipo; abas tonais (ativa = primary-container);
+sliders e switches com o primary; FAB estendido (“Voltar ao agora”,
+com ícone + texto). Ícones no estilo Material Symbols, como SVG
+inline em `src/components/Icone.tsx` (play, pause, skip, stop,
+loop, lock, refresh, close, up, down, folder, settings, volume,
+search, check, arrow-right) — sem emojis, sem fonte externa.
+
+**Onde persiste:** o tema viaja junto às preferências de layout —
+`localStorage` (chave `playit-layout-v1`) e o ficheiro
+`playit-layout.json` na pasta de configuração da app (Linux:
+`~/.config/play-it/`; Windows: `%APPDATA%\play-it\`), gerido pelos
+comandos `ler_config_layout` / `guardar_config_layout`. Não há
+ficheiro próprio de tema. “Repor layout” não mexe no tema.
+
+**Cores por tipo na fila** (faixa lateral de 4 px + chip com o código
+do tipo, nunca só cor): música âmbar `MUS`, comercial verde `COM`,
+vinheta azul `VIN`, trilha laranja `TRI`, hora certa cinza-azulado
+`HC`, temperatura ciano `TEMP`, texto violeta `TXT`, pausa/comando
+cinza. A legenda fica sempre visível no rodapé da fila. O item no ar
+leva selo vermelho `NO AR`; o próximo, borda verde + selo `PROX`; o
+já tocado fica cinzento; o item com erro, texto vermelho riscado +
+`✕`.
+
+Detalhe completo: [`docs/EXECUCAO.md`](docs/EXECUCAO.md) §12.
