@@ -8,9 +8,27 @@
 use play_it::audio::{renderizar_offline, DecodificadorComFallback};
 use radio_core::Decodificador;
 use radio_core::{
-    EngineConfig, FsFileStore, Pastas, PlayoutEngine, RegistroCodigos, RelogioSistema, Resolver,
+    EngineConfig, FsFileStore, Pastas, PlayoutEngine, RegistroCodigos, Resolver,
 };
 use std::path::PathBuf;
+
+/// Relógio fixo para os testes: o mapa de exemplo é das 06:00 às
+/// 08:00 de 2026-12-08, por isso o "agora" do teste é 06:00 do mesmo
+/// dia — nenhum item é saltado como "hora passada" (AU-C5/D2: o
+/// motor salta os itens anteriores à hora atual ao carregar o mapa)
+/// e o primeiro item (06:00) já está devido (NF-C1: itens com hora
+/// fixa esperam pela sua hora; às 05:59 nada estaria no ar).
+struct RelogioFixo;
+
+impl radio_core::Clock for RelogioFixo {
+    fn monotonic_millis(&self) -> u64 {
+        0
+    }
+
+    fn wall_clock_iso8601(&self) -> String {
+        "2026-12-08T06:00:00-03:00".to_string()
+    }
+}
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -30,7 +48,7 @@ fn motor_com_mapa() -> (PlayoutEngine, String) {
     let mut motor = PlayoutEngine::novo(
         EngineConfig::default(),
         Box::new(DecodificadorComFallback),
-        Box::new(RelogioSistema::default()),
+        Box::new(RelogioFixo),
     );
     motor.definir_emergencia(resolver.ficheiros_emergencia());
     let erros = motor.carregar_mapa(&mapa, &registro, &mut resolver);
