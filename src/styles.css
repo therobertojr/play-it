@@ -244,6 +244,20 @@ input[type="checkbox"] {
   font-size: 11px;
 }
 
+.painel-controles[draggable="true"] {
+  cursor: grab;
+}
+
+.painel-controles[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+/* Alvo da largada ao reordenar painéis pelo cabeçalho (item 3d). */
+.painel-wrapper--alvo > .painel {
+  outline: 2px dashed var(--md-primary);
+  outline-offset: 2px;
+}
+
 .painel-controles span {
   flex: 1;
   text-transform: uppercase;
@@ -553,6 +567,21 @@ input[type="checkbox"] {
   letter-spacing: 0.06em;
   color: var(--fundo-painel);
   background: var(--verde);
+  border-radius: 8px;
+  padding: 2px 6px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Marcador sem ficheiro (H17): fica na fila "por resolver" até o
+ * ficheiro ser registado — é espera, não erro: selo âmbar, sem
+ * riscar o título (ao contrário de `.linha-erro`). */
+.selo-por-resolver {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--fundo-painel);
+  background: var(--amarelo);
   border-radius: 8px;
   padding: 2px 6px;
   white-space: nowrap;

@@ -2,11 +2,15 @@
 //
 // Ao abrir, a app arranca em modo "sem operador": ninguém está
 // identificado, o log regista "sem operador" e tudo é só leitura.
-// O operador é escolhido numa lista e digita a senha (obrigatória:
-// todos os operadores têm senha com hash no banco local); sem login,
-// nada de escrita. A sessão NÃO é guardada entre arranques — a cada
+// O operador digita o nome e a senha (obrigatória: todos os
+// operadores têm senha com hash no banco local); sem login, nada de
+// escrita. A sessão NÃO é guardada entre arranques — a cada
 // arranque é preciso iniciar sessão outra vez (nada de "lembrar
 // admin" em localStorage — era o AU-A1).
+//
+// H20: a tela NÃO lista os operadores (o comando `listar_operadores`
+// é só Admin — a lista expõe quem está com senha temporária); o nome
+// digita-se à mão.
 //
 // Senha temporária (`trocarSenha = true`, ex.: primeiro login do
 // Admin `admin`): a troca é obrigatória antes de deixar operar — a
@@ -15,13 +19,10 @@
 // Quem não quer operar pode "Continuar sem operador (só leitura)":
 // vê os painéis, mas não toca no ar nem edita nada.
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   alterarSenhaOperador,
-  estaNoTauri,
   iniciarSessaoOperador,
-  listarOperadores,
-  type Operador,
   type SessaoInfo,
 } from "../lib/api";
 
@@ -46,9 +47,8 @@ export function rotuloNivel(nivel: string): string {
 }
 
 export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades) {
-  const [operadores, setOperadores] = useState<Operador[] | null>(null);
-  const [erroCarregar, setErroCarregar] = useState<string | null>(null);
-  const [selecionado, setSelecionado] = useState("");
+  /** Nome do operador, digitado à mão (H20: sem lista). */
+  const [nome, setNome] = useState("");
   const [senha, setSenha] = useState("");
   const [erro, setErro] = useState<string | null>(null);
   const [aEntrar, setAEntrar] = useState(false);
@@ -59,29 +59,9 @@ export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades
   const [erroTroca, setErroTroca] = useState<string | null>(null);
   const [aTrocar, setATrocar] = useState(false);
 
-  useEffect(() => {
-    if (!estaNoTauri()) {
-      setErroCarregar(
-        "Sem backend Tauri — a lista de operadores só aparece dentro da app.",
-      );
-      return;
-    }
-    listarOperadores()
-      .then((lista) => {
-        setOperadores(lista);
-        const primeiroAtivo = lista.find((o) => o.ativo);
-        if (primeiroAtivo) setSelecionado(primeiroAtivo.nome);
-      })
-      .catch((e) => {
-        setErroCarregar(`Não foi possível listar os operadores: ${String(e)}`);
-      });
-  }, []);
-
-  const operadorSelecionado = operadores?.find((o) => o.nome === selecionado) ?? null;
-
   async function entrar() {
-    if (!selecionado) {
-      setErro("Escolha um operador na lista.");
+    if (!nome.trim()) {
+      setErro("Digite o nome do operador.");
       return;
     }
     if (senha.trim() === "") {
@@ -91,7 +71,7 @@ export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades
     setErro(null);
     setAEntrar(true);
     try {
-      const sessao = await iniciarSessaoOperador(selecionado, senha);
+      const sessao = await iniciarSessaoOperador(nome.trim(), senha);
       if (sessao.trocarSenha) {
         // Senha temporária: a troca é obrigatória antes de operar.
         setTrocaPendente(sessao);
@@ -196,33 +176,33 @@ export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades
       <p className="gestor-dica">
         A app arranca em modo “sem operador”: o ar toca sozinho e o log
         regista “sem operador”. Para operar o ar, registar ficheiros ou gerir
-        pastas e operadores, escolha o seu nome e digite a senha. A sessão
+        pastas e operadores, digite o seu nome e a senha. A sessão
         termina ao fechar o programa — a cada arranque é preciso iniciar
         sessão outra vez.
       </p>
-
-      {erroCarregar && <p className="aviso">{erroCarregar}</p>}
+      <p className="gestor-dica">
+        Os operadores são geridos por programa: um operador criado
+        noutro programa não entra aqui — cada programa tem os seus
+        operadores (e a sua senha de administrador).
+      </p>
 
       <div className="gestor-form">
         <label>
           Operador
-          <select
-            value={selecionado}
+          <input
+            type="text"
+            value={nome}
             onChange={(e) => {
-              setSelecionado(e.target.value);
+              setNome(e.target.value);
               setErro(null);
             }}
-            disabled={operadores === null}
-          >
-            {operadores === null && <option value="">A carregar…</option>}
-            {operadores?.map((o) => (
-              <option key={o.nome} value={o.nome} disabled={!o.ativo}>
-                {o.nome} — {rotuloNivel(o.nivel)}
-                {!o.ativo ? " (desativado)" : ""}
-                {o.trocarSenha ? " — senha temporária" : ""}
-              </option>
-            ))}
-          </select>
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void entrar();
+            }}
+            autoComplete="username"
+            placeholder="Nome do operador"
+            autoFocus
+          />
         </label>
         <label>
           Senha
@@ -239,13 +219,6 @@ export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades
         </label>
       </div>
 
-      {operadorSelecionado?.trocarSenha && (
-        <p className="aviso">
-          Este operador está com uma senha temporária — depois de entrar vai
-          ser preciso definir uma senha nova antes de operar.
-        </p>
-      )}
-
       {erro && <p className="aviso">{erro}</p>}
 
       <div className="acoes">
@@ -253,7 +226,7 @@ export default function Login({ aoEntrar, aoContinuarSemOperador }: Propriedades
           type="button"
           className="botao botao-primario"
           onClick={entrar}
-          disabled={aEntrar || operadores === null}
+          disabled={aEntrar}
         >
           {aEntrar ? "A entrar…" : "Entrar"}
         </button>

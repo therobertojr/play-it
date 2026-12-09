@@ -7,11 +7,18 @@
 
 export interface ItemFila {
   hora: string;
-  tipo: "musica" | "comercial" | "vinheta" | "hora_certa" | "texto";
+  tipo: "musica" | "comercial" | "vinheta" | "hora_certa" | "texto" | "pausa";
   titulo: string;
   detalhe: string;
   /** Item com ficheiro em falta / erro — mostra-se riscado, a vermelho, com ✕. */
   erro?: boolean;
+  /** Marcador sem ficheiro (H17): item da programação cujo ficheiro
+   * ainda não foi registado — fica na fila "por resolver" até o
+   * ficheiro chegar; mostra-se com selo próprio, sem riscar. */
+  porResolver?: boolean;
+  /** Caminho do ficheiro de áudio (P0-6 — pré-escuta da linha);
+   * ausente/`null` = pausa, texto ou item sem ficheiro. */
+  caminho?: string | null;
 }
 
 export const NO_AR_EXEMPLO = {

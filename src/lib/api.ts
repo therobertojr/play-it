@@ -2,27 +2,37 @@
 //
 // Regra do guia (§3.2): a UI só desenha estado; toda a lógica de rádio
 // vive no radio-core e os comandos Tauri são finos (delegam ao core).
-// Esta camada só empacota os `invoke`s. Se o backend não responder
-// (por exemplo, a correr só com `npm run dev`, sem o Tauri), cada função
-// devolve `null` e a UI usa os dados de exemplo de `src/lib/exemplo.ts`.
+// Esta camada só empacota os `invoke`s. Sem backend Tauri (por
+// exemplo, a correr só com `npm run dev`), cada função devolve
+// `null` e a UI usa os dados de exemplo de `src/lib/exemplo.ts`.
+// COM backend, o erro do backend propaga-se (a função lança) — a UI
+// mostra o erro real e nunca finge que a acção resultou (C3): `null`
+// só significa "sem backend", nunca "o backend recusou".
 //
 // Nomes dos comandos — têm de ser EXATAMENTE estes em src-tauri/src/lib.rs:
 //   motor_carregar_mapa, motor_carregar_grade, motor_verificar_agendador,
 //   motor_estado, motor_log_csv, motor_tocar,
 //   motor_pausar, motor_retomar, motor_parar, motor_pular,
-//   motor_limpar_fila, motor_adicionar_manual, motor_botoneria,
-//   motor_mover_fila, motor_definir_volume_atual/fila,
+//   motor_limpar_fila, motor_adicionar_manual, motor_inserir_pausa,
+//   motor_inserir_pausa_em, motor_inserir_item_em, motor_botoneria,
+//   motor_botoneria_em, motor_mover_fila, motor_remover_da_fila,
+//   motor_definir_volume_atual/fila,
 //   motor_definir_repetir_atual/fila, motor_disparar_pasta,
+//   motor_disparar_pasta_em,
 //   escolher_mapa, escolher_pasta, sugerir_mapa_do_dia,
 //   pasta_base_por_omissao, preparar_base,
 //   ler_preferencias, guardar_preferencias,
-//   listar_pastas, guardar_pastas, listar_icones,
+//   listar_pastas, guardar_pastas, listar_icones, listar_ficheiros_pasta,
 //   ler_config_layout, guardar_config_layout,
 //   motor_iniciar_audio, motor_parar_audio, motor_dispositivos,
-//   motor_gravar_mix, motor_renderizar_offline,
+//   motor_dispositivo_ar, motor_gravar_mix, motor_renderizar_offline,
+//   pre_escutar, parar_pre_escuta, estado_pre_escuta,
+//   definir_dispositivo_pre_escuta,
 //   carregar_mapa, registrar_execucao, versao_core,
 //   listar_ficheiros_registados, guardar_registo_ficheiro,
 //   remover_registo_ficheiro, importar_sidecars,
+//   escolher_ficheiro_registar, proximo_codigo_registar,
+//   registar_ficheiro_dialogo,
 //   iniciar_sessao_operador, encerrar_sessao_operador, sessao_operador,
 //   listar_operadores, alterar_senha_operador,
 //   criar_operador, repor_senha_operador, desativar_operador,
@@ -38,14 +48,22 @@ export function estaNoTauri(): boolean {
   );
 }
 
+/**
+ * Chama um comando Tauri. Sem backend devolve `null` (modo de
+ * exemplo); com backend, o erro do comando propaga-se para quem
+ * chama mostrar o erro real — nunca se devolve `null` a fingir
+ * que correu bem (C3).
+ */
 async function invocar<T>(comando: string, args?: Record<string, unknown>): Promise<T | null> {
   if (!estaNoTauri()) return null;
-  try {
-    return await invoke<T>(comando, args);
-  } catch (erro) {
-    console.warn(`Comando Tauri "${comando}" falhou; a usar dados de exemplo:`, erro);
-    return null;
-  }
+  return invoke<T>(comando, args);
+}
+
+/** Mensagem legível de um erro lançado por um comando Tauri (ou outro). */
+export function mensagemErro(erro: unknown): string {
+  if (erro instanceof Error) return erro.message;
+  if (typeof erro === "string") return erro;
+  return String(erro);
 }
 
 /** Resumo de um item da fila / do ar (tal como vem do radio-core). */
@@ -55,6 +73,9 @@ export interface ResumoItem {
   tipo: string;
   origem: string;
   duracao_ms: number | null;
+  /** Caminho do ficheiro de áudio (P0-6 — pré-escuta da fila);
+   * `null` = pausa, texto ou item sem ficheiro. */
+  caminho?: string | null;
 }
 
 /** Estado do motor (serializado pelo radio-core, lido a ~1 Hz). */
@@ -69,6 +90,10 @@ export interface EstadoMotor {
   silencio_ms: number;
   emergencia_ativa: boolean;
   total_log: number;
+  /** `true` quando o motor está parado numa pausa manual (item 2 do
+   * feedback v0.1.0): o ar segura em silêncio até a pausa ser pulada.
+   * Opcional por compatibilidade — o radio-core já o serializa. */
+  pausa_manual?: boolean;
   /** ID do bloco operacional que cobre a hora atual, quando há agenda. */
   bloco_atual?: string | null;
   /** Avisos do agendador para a UI (últimos 8). */
@@ -84,18 +109,32 @@ export interface EstadoAgendador {
 }
 
 /** Carrega o mapa do dia no motor e devolve (estado, avisos do parser).
- * `automatico = true` só nas cargas do sistema (arranque e virar do
- * dia): não precisa de sessão de operador (A1). */
+ * H18: o portão é sempre verificado no backend (sessão com
+ * CarregarMapaDia) — não há parâmetro `automatico` a desligá-lo. */
 export function motorCarregarMapa(
   caminhoMapa: string,
   pastaBase: string,
-  automatico?: boolean,
 ): Promise<[EstadoMotor, string[]] | null> {
   return invocar<[EstadoMotor, string[]]>("motor_carregar_mapa", {
     caminhoMapa,
     pastaBase,
-    automatico,
   });
+}
+
+/**
+ * Carrega o mapa do dia actual pela via do SISTEMA (O3-N1): é o
+ * arranque e a virada do dia. NÃO exige sessão de operador e NÃO
+ * aceita um caminho arbitrário — o backend carrega o mapa do dia
+ * actual e preserva os itens manuais/pausas (O1-N1). Devolve
+ * (estado, avisos, caminho efectivo do mapa carregado).
+ */
+export function motorCarregarMapaDoDiaSistema(
+  pastaBase: string,
+): Promise<[EstadoMotor, string[], string] | null> {
+  return invocar<[EstadoMotor, string[], string]>(
+    "motor_carregar_mapa_do_dia_sistema",
+    { pastaBase },
+  );
 }
 
 /**
@@ -109,16 +148,14 @@ export function motorVerificarAgendador(): Promise<EstadoAgendador | null> {
 }
 
 /** Carrega uma grade musical (.txt com linhas BLOCO) no motor.
- * `automatico` como em `motorCarregarMapa` (A1). */
+ * H18: o portão é sempre verificado no backend, como no mapa. */
 export function motorCarregarGrade(
   caminhoGrade: string,
   pastaBase: string,
-  automatico?: boolean,
 ): Promise<[EstadoMotor, string[], number] | null> {
   return invocar<[EstadoMotor, string[], number]>("motor_carregar_grade", {
     caminhoGrade,
     pastaBase,
-    automatico,
   });
 }
 
@@ -185,9 +222,83 @@ export function motorBotoneira(
   return invocar<EstadoMotor>("motor_botoneria", { codigo, volume, repetir });
 }
 
-/** Reordena a fila do motor (`de` → `para`, 0 = próximo a ir ao ar). */
+/**
+ * Larga um botão dos Spaces na fila, na posição `indice` (0 = a
+ * seguir ao item atual): resolve o código para ficheiro como
+ * `motorBotoneira` e insere-o na posição largada.
+ */
+export function motorBotoneiraEm(
+  codigo: string,
+  volume: number,
+  repetir: boolean,
+  indice: number,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_botoneria_em", {
+    codigo,
+    volume,
+    repetir,
+    indice,
+  });
+}
+
+/** Insere uma pausa manual no fim da fila (segura o ar até Pular). */
+export function motorInserirPausa(): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_inserir_pausa");
+}
+
+/**
+ * Insere uma pausa manual na posição `indice` da fila (0 = a seguir
+ * ao item atual). É o botão "＋ Pausa" da fila e o largar do botão
+ * "Pausa" dos Spaces. `indice` é o índice da lista que o operador
+ * vê; o motor traduz-o para o índice cru (H4).
+ */
+export function motorInserirPausaEm(indice: number): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_inserir_pausa_em", { indice });
+}
+
+/**
+ * Insere um item manual na posição `indice` da fila (0 = a seguir
+ * ao item atual). `ganho` é o volume em percentagem (0–100).
+ * Caminho canónico dos largares (drop) de ficheiros na fila.
+ * `indice` é o índice da lista que o operador vê; o motor
+ * traduz-o para o índice cru (H4).
+ */
+export function motorInserirItemEm(
+  indice: number,
+  tipo: string,
+  titulo: string,
+  caminho: string | null,
+  ganho: number,
+  repetir: boolean,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_inserir_item_em", {
+    indice,
+    tipo,
+    titulo,
+    caminho,
+    ganho,
+    repetir,
+  });
+}
+
+/**
+ * Reordena a fila do motor (`de` → `para`, 0 = próximo a ir ao ar).
+ * `de` e `para` são índices da lista que o operador vê; o motor
+ * traduz-os para índices crus (H4).
+ */
 export function motorMoverFila(de: number, para: number): Promise<EstadoMotor | null> {
   return invocar<EstadoMotor>("motor_mover_fila", { de, para });
+}
+
+/**
+ * Remove um item da fila do motor (P0-4), por índice (0 = próximo
+ * a ir ao ar — o mesmo índice que a UI usa em `motorMoverFila`).
+ * O backend recusa sem sessão/sem permissão, com índice inválido
+ * e com itens de blocos bloqueados (LOCKED). O índice é o da lista
+ * que o operador vê; o motor traduz-o para o índice cru (H4).
+ */
+export function motorRemoverDaFila(indice: number): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_remover_da_fila", { indice });
 }
 
 /** Volume (0–100) do item no ar, aplicado já. */
@@ -195,7 +306,7 @@ export function motorDefinirVolumeAtual(volume: number): Promise<EstadoMotor | n
   return invocar<EstadoMotor>("motor_definir_volume_atual", { volume });
 }
 
-/** Volume (0–100) de um item da fila, por índice (0 = próximo). */
+/** Volume (0–100) de um item da fila, por índice da lista que o operador vê (0 = próximo). */
 export function motorDefinirVolumeFila(indice: number, volume: number): Promise<EstadoMotor | null> {
   return invocar<EstadoMotor>("motor_definir_volume_fila", { indice, volume });
 }
@@ -205,7 +316,7 @@ export function motorDefinirRepetirAtual(repetir: boolean): Promise<EstadoMotor 
   return invocar<EstadoMotor>("motor_definir_repetir_atual", { repetir });
 }
 
-/** Liga/desliga o loop de um item da fila, por índice (0 = próximo). */
+/** Liga/desliga o loop de um item da fila, por índice da lista que o operador vê (0 = próximo). */
 export function motorDefinirRepetirFila(indice: number, repetir: boolean): Promise<EstadoMotor | null> {
   return invocar<EstadoMotor>("motor_definir_repetir_fila", { indice, repetir });
 }
@@ -223,6 +334,26 @@ export function motorDispararPasta(
   return invocar<EstadoMotor>("motor_disparar_pasta", { codigo, volume, repetir });
 }
 
+/**
+ * Larga uma pasta na fila, na posição `indice` (0 = a seguir ao
+ * item atual): sorteia um ficheiro da pasta como
+ * `motorDispararPasta` (com rodízio e validade) e insere-o na
+ * posição largada. Uma pasta larga UM ficheiro resolvido dela.
+ */
+export function motorDispararPastaEm(
+  codigo: string,
+  volume: number,
+  repetir: boolean,
+  indice: number,
+): Promise<EstadoMotor | null> {
+  return invocar<EstadoMotor>("motor_disparar_pasta_em", {
+    codigo,
+    volume,
+    repetir,
+    indice,
+  });
+}
+
 /** Uma pasta de trabalho registada (Gestor / `pastas.json`). */
 export interface PastaRegistada {
   codigo: string;
@@ -236,6 +367,33 @@ export interface PastaRegistada {
 /** Lista as pastas registadas (`pastas.json` na pasta base). */
 export function listarPastas(pastaBase: string): Promise<PastaRegistada[] | null> {
   return invocar<PastaRegistada[]>("listar_pastas", { pastaBase });
+}
+
+/**
+ * Um ficheiro de uma pasta registada, para a lista do painel
+ * Pastas (P0-1): nome, caminho completo, tipo da pasta, duração em
+ * ms (`null` = por medir) e código quando registado.
+ */
+export interface FicheiroDaPasta {
+  nome: string;
+  caminho: string;
+  tipo: string;
+  duracaoMs: number | null;
+  codigo: string | null;
+}
+
+/**
+ * Lista os ficheiros de uma pasta registada (P0-1): áudio + texto
+ * ao vivo, por nome, com duração e código quando registado.
+ */
+export function listarFicheirosPasta(
+  pastaBase: string,
+  codigo: string,
+): Promise<FicheiroDaPasta[] | null> {
+  return invocar<FicheiroDaPasta[]>("listar_ficheiros_pasta", {
+    pastaBase,
+    codigo,
+  });
 }
 
 /** Guarda as pastas registadas em `pastas.json` na pasta base. */
@@ -274,6 +432,80 @@ export function motorPararAudio(): Promise<string | null> {
 /** Dispositivos de saída disponíveis (nomes do cpal). */
 export function motorDispositivos(): Promise<string[] | null> {
   return invocar<string[]>("motor_dispositivos");
+}
+
+/** Dispositivo de saída do ar neste momento (`null` = áudio desligado). */
+export function motorDispositivoAr(): Promise<string | null> {
+  return invocar<string>("motor_dispositivo_ar");
+}
+
+// ─── Pré-escuta (CUE, P0-6) ─────────────────────────────────────────
+//
+// Ouvir um ficheiro sem ir ao ar: canal separado do playout (outro
+// dispositivo, outra thread). A pré-escuta nunca toca no motor nem
+// no log de execução. Os comandos exigem a permissão de pré-escuta
+// (nº 19); sem dispositivo configurado, ou com o dispositivo do ar,
+// `preEscutar` falha com o aviso (a UI mostra-o antes de tentar).
+
+/** Estado da pré-escuta, tal como vem do backend (lido a ~1 Hz). */
+export interface EstadoPreEscuta {
+  a_tocar: boolean;
+  titulo: string | null;
+  caminho: string | null;
+  duracao_ms: number | null;
+  posicao_ms: number;
+  /** Dispositivo de pré-escuta configurado (`null` = por configurar). */
+  dispositivo: string | null;
+  /** De onde veio o pedido: "ficheiro" (Pastas) ou "fila". */
+  origem: string;
+  /** Índice na fila (UI) quando a origem é "fila". */
+  indice_fila: number | null;
+}
+
+/**
+ * Pré-escuta de um ficheiro no dispositivo configurado (ouve sem ir
+ * ao ar). `origem` é "ficheiro" (Pastas) ou "fila"; `indiceFila` é
+ * o índice na fila (UI) quando a origem é "fila". Usa `invoke`
+ * direto (como as outras escritas): sem dispositivo, ou com o
+ * dispositivo do ar, o erro do backend propaga-se para a UI mostrar
+ * o aviso exato.
+ */
+export async function preEscutar(
+  caminho: string,
+  titulo?: string,
+  origem?: string,
+  indiceFila?: number | null,
+): Promise<EstadoPreEscuta> {
+  return invoke<EstadoPreEscuta>("pre_escutar", {
+    caminho,
+    titulo: titulo ?? null,
+    origem: origem ?? "ficheiro",
+    indiceFila: indiceFila ?? null,
+  });
+}
+
+/** Para a pré-escuta (o ar e o motor ficam intactos). */
+export async function pararPreEscuta(): Promise<EstadoPreEscuta> {
+  return invoke<EstadoPreEscuta>("parar_pre_escuta");
+}
+
+/** Estado actual da pré-escuta (para a UI, a ~1 Hz). */
+export function estadoPreEscuta(): Promise<EstadoPreEscuta | null> {
+  return invocar<EstadoPreEscuta>("estado_pre_escuta");
+}
+
+/**
+ * Define o dispositivo de pré-escuta (nome do cpal, ou `null` para
+ * limpar) e guarda-o — sobrevive ao reinício. Devolve o dispositivo
+ * guardado (ou `null`). Usa `invoke` direto: o erro do backend
+ * propaga-se para a UI.
+ */
+export async function definirDispositivoPreEscuta(
+  dispositivo: string | null,
+): Promise<string | null> {
+  return invoke<string | null>("definir_dispositivo_pre_escuta", {
+    dispositivo,
+  });
 }
 
 /** Liga/desliga a gravação do mix bus. `corteMs` em ms (900000 = 15 min). */
@@ -352,13 +584,12 @@ export function pastaBasePorOmissao(): Promise<string | null> {
 /**
  * Prepara a pasta base (pastas, códigos, cadastros) sem carregar
  * nenhum mapa — é o que permite aos Spaces disparar ao arranque.
- * `automatico = true` só no arranque do sistema (A1).
+ * H18: o portão é sempre verificado no backend, como no mapa.
  */
 export function prepararBase(
   pastaBase: string,
-  automatico?: boolean,
 ): Promise<PreparacaoBase | null> {
-  return invocar<PreparacaoBase>("preparar_base", { pastaBase, automatico });
+  return invocar<PreparacaoBase>("preparar_base", { pastaBase });
 }
 
 /** Preferências guardadas (último mapa e pasta base). */
@@ -576,4 +807,59 @@ export async function importarSidecars(pastaBase: string): Promise<number> {
  */
 export function verificarEntrada(pastaBase: string): Promise<number | null> {
   return invocar<number>("verificar_entrada", { pastaBase });
+}
+
+/** Resultado do registo de um ficheiro (diálogo do Registrar, P0-7):
+ * o código atribuído, a validade e onde ficou a cópia na Entrada. */
+export interface ResultadoRegisto {
+  ficheiro: string;
+  caminhoDestino: string;
+  pastaEntrada: string;
+  codigo: string | null;
+  tipo: string;
+  validade: string;
+  duracaoMs: number | null;
+  sha256: string;
+  sidecar: string;
+  registoCentral: string;
+  jaRegistado: boolean;
+}
+
+/**
+ * Abre o seletor nativo de ficheiros de áudio para o diálogo do
+ * Registrar. Devolve o caminho escolhido, ou `null` se o operador
+ * cancelar (ou sem backend Tauri).
+ */
+export function escolherFicheiroRegistar(): Promise<string | null> {
+  return invocar<string>("escolher_ficheiro_registar");
+}
+
+/**
+ * Próximo código numérico livre para comerciais (`registos.json` da
+ * pasta base): o diálogo pré-preenche-o no campo Código (editável).
+ * Sem registo central, o próximo é "1".
+ */
+export function proximoCodigoRegistar(
+  pastaBase?: string | null,
+): Promise<string | null> {
+  return invocar<string>("proximo_codigo_registar", { pastaBase });
+}
+
+/**
+ * Regista um ficheiro com tipo, código e validade (diálogo do
+ * Registrar, P0-7). A cópia vai para `<pasta base>/Entrada/` e o
+ * registo central é o da pasta base. Devolve o resultado com o
+ * código atribuído; um código em uso ou uma validade inválida
+ * atiram com a mensagem de erro — a UI mostra-a em vez de fingir
+ * que registou.
+ */
+export async function registarFicheiroDialogo(args: {
+  caminho: string;
+  tipo?: string | null;
+  codigo?: string | null;
+  validoDe?: string | null;
+  validoAte?: string | null;
+  pastaBase?: string | null;
+}): Promise<ResultadoRegisto> {
+  return invoke<ResultadoRegisto>("registar_ficheiro_dialogo", args);
 }
