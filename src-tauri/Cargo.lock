@@ -2716,7 +2716,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "play-it"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 dependencies = [
  "cpal",
  "radio-core",
@@ -2839,8 +2839,8 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radio-core"
-version = "0.1.0"
-source = "git+https://github.com/therobertojr/radio-core?branch=main#f7e3db38b1f7e25a60f43fea0fdc5cda2b70893d"
+version = "0.2.0-beta.1"
+source = "git+https://github.com/therobertojr/radio-core?branch=main#42068f103c13ff0d0b1efdb6cd93bbf0665c794a"
 dependencies = [
  "argon2",
  "md-5",

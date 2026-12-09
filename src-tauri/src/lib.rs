@@ -22,9 +22,10 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait};
 use radio_core::operadores::{pode, BancoOperadores, NivelOperador, Permissao, Sessao};
 use radio_core::{
-    EngineConfig, EstadoMotor, FicheiroRegistado, FsFileStore, GradeBlock, MapEntry, Pastas,
-    PlayoutEngine, QueueItemKind, QueueOrigin, RegistroCodigos, RegistroFicheiros, RelogioSistema,
-    Resolver, NOME_FICHEIRO_REGISTO,
+    Clock, ConfigPreEscuta, EngineConfig, EstadoMotor, EstadoPreEscuta, FicheiroRegistado,
+    FsFileStore, GradeBlock, ItemResolvido, MapEntry, Pastas, PlayoutEngine, QueueItemKind,
+    QueueOrigin, RegistroCodigos, RegistroFicheiros, RelogioSistema, Resolver,
+    NOME_FICHEIRO_REGISTO,
 };
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -35,7 +36,7 @@ pub mod mapa_dia;
 pub mod registrar;
 pub mod rodizio;
 
-use audio::{entrada_manual, DecodificadorComFallback, RuntimeAudio};
+use audio::{entrada_manual, DecodificadorComFallback, RuntimeAudio, RuntimePreEscuta};
 
 /// Estado partilhado da app. O motor é `Arc<Mutex<…>>` porque a
 /// thread produtora de áudio o usa ao mesmo tempo que os comandos
@@ -46,6 +47,9 @@ pub struct EstadoApp {
     registro: Mutex<RegistroCodigos>,
     pasta_base: Mutex<Option<PathBuf>>,
     audio: Mutex<RuntimeAudio>,
+    /// Pré-escuta (CUE, P0-6): canal separado do ar — outro anel,
+    /// outro dispositivo, outra thread. Nunca toca no motor.
+    pre_escuta: Mutex<RuntimePreEscuta>,
     /// Cadastro de pastas do Gestor (`pastas.json` na pasta base),
     /// partilhado com o Make It! — ver `listar_pastas`.
     registro_pastas: Mutex<Option<Vec<PastaRegistada>>>,
@@ -91,10 +95,16 @@ struct EstadoLogDiario {
 
 impl EstadoApp {
     fn novo() -> Self {
+        Self::novo_com_relogio(Box::new(RelogioSistema::default()))
+    }
+
+    /// Estado com um relógio injectado (testes: relógio fixo para o
+    /// teste não depender da hora a que corre).
+    fn novo_com_relogio(relogio: Box<dyn Clock>) -> Self {
         let motor = PlayoutEngine::novo(
             EngineConfig::default(),
             Box::new(DecodificadorComFallback),
-            Box::new(RelogioSistema::default()),
+            relogio,
         );
         Self {
             motor: Arc::new(Mutex::new(motor)),
@@ -102,6 +112,7 @@ impl EstadoApp {
             registro: Mutex::new(RegistroCodigos::padrao()),
             pasta_base: Mutex::new(None),
             audio: Mutex::new(RuntimeAudio::novo()),
+            pre_escuta: Mutex::new(RuntimePreEscuta::novo()),
             registro_pastas: Mutex::new(None),
             registro_ficheiros: Mutex::new(RegistroFicheiros::novo()),
             entrada_ultima: Mutex::new(None),
@@ -146,6 +157,9 @@ fn tipo_para_kind(tipo: &str) -> Result<QueueItemKind, String> {
         "trilha" => Ok(QueueItemKind::Trilha),
         "programa" => Ok(QueueItemKind::Programa),
         "externo" => Ok(QueueItemKind::Externo),
+        // Pausa manual (item 2 do feedback v0.1.0): só existe por
+        // inserção manual (Spaces/fila); nunca vem do mapa `.txt`.
+        "pausa" => Ok(QueueItemKind::Pausa),
         outro => Err(format!("Tipo de item desconhecido: \"{outro}\"")),
     }
 }
@@ -334,6 +348,24 @@ struct BasePreparada {
     registros: RegistroFicheiros,
 }
 
+/// Liga o registo central de ficheiros ao motor (H12): as entradas
+/// do log passam a trazer o `sha256_snapshot` e o `artist_snapshot`
+/// do ficheiro quando tocou (o hash e as etiquetas ID3 guardados no
+/// registo — as etiquetas são lidas no momento do registo, ver
+/// `registrar.rs`), para o relatório poder assinalar "ficheiro
+/// alterado desde o cadastro" e mostrar o artista. Chama-se sempre
+/// que o registo é (re)carregado ou muda — ao preparar a base, ao
+/// verificar a Entrada, ao importar sidecars e ao guardar/remover/
+/// registar um ficheiro. Sem isto, o SHA e o artista do log ficam
+/// vazios (o artista cai então para o cadastro de faixas, se ligado
+/// por `definir_cadastro_faixas` — que o Play It! não pode ligar:
+/// não há cadastro de faixas (ID3) nesta app).
+fn ligar_registro_ao_motor(estado: &EstadoApp, registros: &RegistroFicheiros) {
+    if let Ok(mut motor) = estado.motor.lock() {
+        motor.definir_registro_ficheiros(registros.clone());
+    }
+}
+
 /// Prepara a pasta base no estado partilhado — pastas, registro de
 /// códigos, cadastro de pastas (`pastas.json`) e de ficheiros
 /// (`registos.json`) — sem carregar nenhum mapa. É o que permite aos
@@ -344,8 +376,8 @@ fn preparar_base_interno(estado: &EstadoApp, base: &Path) -> Result<BasePreparad
     // sem ele, os nomes fixos do guia §7. Um `pastas.json` inválido cai
     // também para os nomes fixos, para o arranque não falhar por isso
     // — o Gestor é que avisa do ficheiro corrompido.
-    let pastas = Pastas::carregar_de_ficheiro(base)
-        .unwrap_or_else(|_| Pastas::nova(base.to_path_buf()));
+    let pastas =
+        Pastas::carregar_de_ficheiro(base).unwrap_or_else(|_| Pastas::nova(base.to_path_buf()));
     let registro = {
         let caminho_codigos = base.join("codigos.json");
         if caminho_codigos.exists() {
@@ -385,6 +417,9 @@ fn preparar_base_interno(estado: &EstadoApp, base: &Path) -> Result<BasePreparad
     if let Ok(mut rf) = estado.registro_ficheiros.lock() {
         *rf = registros.clone();
     }
+    // H12: o motor passa a conhecer o registo — o log traz o SHA-256
+    // do ficheiro quando tocou.
+    ligar_registro_ao_motor(estado, &registros);
     Ok(BasePreparada {
         pastas,
         pastas_registadas,
@@ -423,6 +458,56 @@ fn sugerir_mapa_do_dia_interno(base: &Path) -> Option<String> {
         }
     }
     None
+}
+
+/// Duas pastas base são a mesma? Compara pela forma canónica
+/// (resolve `.`, `..` e links) e, se a canonização falhar (pasta
+/// ainda sem existir), pela igualdade directa.
+fn mesma_pasta_base(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+/// Base persistida para a via do SISTEMA (D1-R3-1): a base em
+/// memória (preparada por uma carga anterior — é a escolha mais
+/// recente do operador) vence; sem ela, a base guardada nas
+/// preferências (`playit-preferencias.json`). `None` = nenhuma base
+/// conhecida (primeiro arranque) — aí qualquer base é aceite e a
+/// carga guarda-a nas preferências.
+fn base_persistida_sistema(estado: &EstadoApp, app: Option<&tauri::AppHandle>) -> Option<PathBuf> {
+    if let Ok(base) = estado.pasta_base.lock() {
+        if let Some(base) = base.clone() {
+            return Some(base);
+        }
+    }
+    app.and_then(|a| ler_preferencias_arquivo(a).pasta_base)
+        .map(PathBuf::from)
+}
+
+/// Valida a pasta base pedida à via do SISTEMA (D1-R3-1): tem de
+/// ser a base persistida — um chamador não pode reapontar a
+/// estação para outra pasta pelo comando de sistema. Sem base
+/// persistida (primeiro arranque), aceita-se a pedida. Devolve a
+/// base como `PathBuf`.
+fn validar_pasta_base_sistema(
+    estado: &EstadoApp,
+    app: Option<&tauri::AppHandle>,
+    pasta_base: &str,
+) -> Result<PathBuf, String> {
+    let base = PathBuf::from(pasta_base);
+    if let Some(persistida) = base_persistida_sistema(estado, app) {
+        if !mesma_pasta_base(&base, &persistida) {
+            return Err(format!(
+                "A pasta base \"{pasta_base}\" não é a pasta base guardada ({}). \
+                 A via do sistema só carrega o mapa do dia da pasta base da rádio — \
+                 para mudar de pasta base, inicie sessão e use «Carregar mapa».",
+                persistida.display()
+            ));
+        }
+    }
+    Ok(base)
 }
 
 /// Repõe a grade quando a fila está curta (0.6 — AU-C6): no máximo
@@ -471,12 +556,7 @@ fn guardar_sequencial(resolver: &Resolver, base: &Path) {
 /// as entradas novas, e dentro da sessão o contador `gravadas` já
 /// impede reescrever as que lá estão.
 fn descarregar_log_diario(estado: &EstadoApp) {
-    let Some(base) = estado
-        .pasta_base
-        .lock()
-        .ok()
-        .and_then(|b| b.clone())
-    else {
+    let Some(base) = estado.pasta_base.lock().ok().and_then(|b| b.clone()) else {
         return;
     };
     let Ok(mut diario) = estado.log_diario.lock() else {
@@ -492,7 +572,10 @@ fn descarregar_log_diario(estado: &EstadoApp) {
     }
     let dir_logs = base.join("Logs");
     if let Err(erro) = std::fs::create_dir_all(&dir_logs) {
-        eprintln!("play-it: log diário: não foi possível criar {}: {erro}", dir_logs.display());
+        eprintln!(
+            "play-it: log diário: não foi possível criar {}: {erro}",
+            dir_logs.display()
+        );
         return;
     }
     // Agrupar as entradas novas por dia (quase sempre um só dia):
@@ -539,7 +622,10 @@ fn data_da_entrada(entrada: &radio_core::PlayLogEntry) -> String {
 
 /// Anexa entradas ao CSV do dia (cria o ficheiro com cabeçalho
 /// quando ainda não existe ou está vazio). Erro → `Err`, sem pânico.
-fn anexar_entradas_log(caminho: &Path, entradas: &[radio_core::PlayLogEntry]) -> Result<(), String> {
+fn anexar_entradas_log(
+    caminho: &Path,
+    entradas: &[radio_core::PlayLogEntry],
+) -> Result<(), String> {
     use std::io::Write;
     let vazio = std::fs::metadata(caminho)
         .map(|m| m.len() == 0)
@@ -584,11 +670,7 @@ fn repor_grade_se_devido(estado: &EstadoApp) -> Result<usize, String> {
     let Some((pastas, registro, registros)) = dados_resolver(estado) else {
         return Ok(0);
     };
-    let base = estado
-        .pasta_base
-        .lock()
-        .ok()
-        .and_then(|b| b.clone());
+    let base = estado.pasta_base.lock().ok().and_then(|b| b.clone());
     let semente = {
         let base = estado
             .semente_mapa
@@ -613,6 +695,11 @@ fn repor_grade_se_devido(estado: &EstadoApp) -> Result<usize, String> {
             .map_err(|e| format!("Motor bloqueado: {e}"))?;
         motor.repor_grade(&mut resolver)
     };
+    // H17: com o mesmo resolvedor fresco, re-resolver os marcadores
+    // sem ficheiro da fila — o spot registado depois da carga entra
+    // sem recarregar o mapa (a reposição da grade é o outro tique
+    // onde o resolvedor já existe).
+    resolver_marcadores(estado, &mut resolver);
     if let Some(base) = base.as_ref() {
         guardar_sequencial(&resolver, base);
     }
@@ -623,6 +710,18 @@ fn repor_grade_se_devido(estado: &EstadoApp) -> Result<usize, String> {
         *ultima = Some(std::time::Instant::now());
     }
     Ok(repostos)
+}
+
+/// Re-resolve os marcadores sem ficheiro da fila com um resolvedor
+/// fresco (H17, 2.ª ronda): o spot registado depois da carga do
+/// mapa entra na fila sem recarregar o mapa. Devolve quantos
+/// marcadores se resolveram. Best-effort — o motor bloqueado não
+/// falha o tique nem a verificação da Entrada.
+fn resolver_marcadores(estado: &EstadoApp, resolver: &mut Resolver) -> usize {
+    match estado.motor.lock() {
+        Ok(mut motor) => motor.resolver_itens_sem_ficheiro(resolver),
+        Err(_) => 0,
+    }
 }
 
 // ─── Sessão do operador (login — 0.4, AU-C3) ─────────────────────────
@@ -701,15 +800,18 @@ fn encerrar_sessao(estado: &EstadoApp) {
 /// M1: com `trocar_senha = true` (ex.: primeiro login do Admin com
 /// a senha temporária), TODAS as ações são recusadas — só a troca
 /// da própria senha (que não passa por aqui) e sair são permitidas.
-fn exigir_permissao(
-    estado: &EstadoApp,
+/// Exige uma permissão para uma acção (`descricao`): sem sessão,
+/// com senha temporária por trocar ou sem a permissão, recusa-se
+/// com uma mensagem explicativa. O1-R4-1: a sessão e a permissão
+/// são verificadas sobre UM SÓ instantâneo da sessão (o chamador
+/// tranca uma vez) — ler `tem_sessao` num lock e voltar a trancar
+/// para o portão deixava um login de Visitante cair no meio e a
+/// carga passar sem portão.
+fn exigir_permissao_em(
+    sessao: &Option<Sessao>,
     acao: Permissao,
     descricao: &str,
 ) -> Result<Sessao, String> {
-    let sessao = estado
-        .sessao
-        .lock()
-        .map_err(|e| format!("Sessão bloqueada: {e}"))?;
     match sessao.as_ref() {
         None => Err(format!(
             "É preciso iniciar sessão para {descricao}. Sem sessão, o Gestor é só de consulta."
@@ -726,6 +828,18 @@ fn exigir_permissao(
             s.operador.nivel.como_texto()
         )),
     }
+}
+
+fn exigir_permissao(
+    estado: &EstadoApp,
+    acao: Permissao,
+    descricao: &str,
+) -> Result<Sessao, String> {
+    let sessao = estado
+        .sessao
+        .lock()
+        .map_err(|e| format!("Sessão bloqueada: {e}"))?;
+    exigir_permissao_em(&sessao, acao, descricao)
 }
 
 /// Inicia a sessão do operador (comando mínimo para a tela de
@@ -764,14 +878,27 @@ fn sessao_operador(estado: State<EstadoApp>) -> Result<Option<SessaoInfo>, Strin
     Ok(sessao.as_ref().map(sessao_info))
 }
 
-/// Operadores do banco local, sem o hash da senha (para a tela de
-/// login listar quem pode iniciar sessão). Só o nome, o nível, se
-/// está activo e se tem de trocar a senha.
+/// Operadores do banco local, sem o hash da senha (para a gestão
+/// de operadores do Admin). H20: só Admin (GerirOperadores) — a
+/// lista expõe quem ainda está com senha temporária (oráculo de "a
+/// senha inicial ainda funciona"), por isso a tela de login NÃO a
+/// usa: o operador digita o nome à mão.
 #[tauri::command]
 fn listar_operadores(
     app: tauri::AppHandle,
+    estado: State<EstadoApp>,
 ) -> Result<Vec<radio_core::operadores::Operador>, String> {
     let banco = BancoOperadores::abrir(&caminho_banco_operadores(&app)?)?;
+    listar_operadores_interno(&estado, &banco)
+}
+
+/// Corpo de `listar_operadores` sem o invólucro Tauri (para os
+/// testes).
+fn listar_operadores_interno(
+    estado: &EstadoApp,
+    banco: &BancoOperadores,
+) -> Result<Vec<radio_core::operadores::Operador>, String> {
+    exigir_permissao(estado, Permissao::GerirOperadores, "listar os operadores")?;
     let operadores = banco.listar_operadores()?;
     Ok(operadores.iter().map(|o| o.sem_hash()).collect())
 }
@@ -971,34 +1098,318 @@ fn motor_carregar_mapa(
     estado: State<EstadoApp>,
     caminho_mapa: String,
     pasta_base: String,
-    automatico: Option<bool>,
 ) -> Result<(EstadoMotor, Vec<String>), String> {
-    motor_carregar_mapa_interno(&estado, Some(&app), caminho_mapa, pasta_base, automatico)
+    motor_carregar_mapa_interno(&estado, Some(&app), caminho_mapa, pasta_base)
+}
+
+/// Carrega o mapa do dia actual pela via do SISTEMA (O3-N1, 2.ª
+/// ronda): é o arranque e a virada do dia. NÃO exige sessão de
+/// operador quando não há sessão — e NÃO aceita um caminho
+/// arbitrário — só o mapa do dia actual, sugerido pela ordem de
+/// busca. D1-R3-1 (3.ª ronda): COM sessão activa, a via do sistema
+/// exige `CarregarMapaDia` — um Visitante com JS não pode forçar o
+/// recarregamento do mapa — e a pasta base tem de ser a base
+/// persistida. Os comandos vindos da UI (`motor_carregar_mapa` com
+/// caminho arbitrário, `motor_carregar_grade`, `preparar_base`)
+/// MANTÊM o portão `CarregarMapaDia` (um Visitante continua
+/// bloqueado neles).
+/// Devolve (estado, avisos, caminho efectivo do mapa carregado).
+#[tauri::command]
+fn motor_carregar_mapa_do_dia_sistema(
+    app: tauri::AppHandle,
+    estado: State<EstadoApp>,
+    pasta_base: String,
+) -> Result<(EstadoMotor, Vec<String>, String), String> {
+    carregar_mapa_do_dia_sistema_interno(&estado, Some(&app), pasta_base)
 }
 
 /// Corpo de `motor_carregar_mapa` sem o invólucro Tauri (para os
 /// testes): `app` é `None` nos testes (sem preferências guardadas).
+/// Data (ano, mês, dia) do nome de um ficheiro
+/// `comercial-AAAA-MM-DD.txt`, ou `None` quando o nome não segue
+/// esse formato.
+fn data_de_ficheiro_comercial(caminho: &Path) -> Option<(i32, u32, u32)> {
+    let nome = caminho.file_name()?.to_string_lossy();
+    let resto = nome.strip_prefix("comercial-")?.strip_suffix(".txt")?;
+    let mut partes = resto.split('-');
+    let ano: i32 = partes.next()?.parse().ok()?;
+    let mes: u32 = partes.next()?.parse().ok()?;
+    let dia: u32 = partes.next()?.parse().ok()?;
+    if partes.next().is_some() || !(1..=12).contains(&mes) || !(1..=31).contains(&dia) {
+        return None;
+    }
+    Some((ano, mes, dia))
+}
+
+/// Data (ano, mês, dia) do mapa do dia a partir do nome do ficheiro
+/// escolhido (O2-N3, 2.ª ronda): `AAAA-MM-DD*.txt` tira a data do
+/// nome; `DD.txt` tira o dia do mês corrente; qualquer outro nome
+/// (`mapa.txt`, `ter.txt`, ...) vale a data corrente da emissora —
+/// é o mapa do dia que está a ser carregado. Devolve `None` só
+/// quando o nome não tem extensão `.txt` (não devia acontecer: o
+/// seletor só mostra `.txt`).
+fn data_do_mapa(caminho: &Path) -> Option<(i32, u32, u32)> {
+    let nome = caminho.file_name()?.to_string_lossy();
+    let base = nome.strip_suffix(".txt")?;
+    let (ano, mes, dia, _, _, _) = mapa_dia::data_hora_emissora(agora_epoch());
+    let mut partes = base.split('-');
+    if let (Some(ano_txt), Some(mes_txt), Some(dia_txt)) =
+        (partes.next(), partes.next(), partes.next())
+    {
+        if ano_txt.len() == 4 {
+            if let (Ok(a), Ok(m), Ok(d)) = (
+                ano_txt.parse::<i32>(),
+                mes_txt.parse::<u32>(),
+                dia_txt.parse::<u32>(),
+            ) {
+                if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                    return Some((a, m, d));
+                }
+            }
+        }
+    }
+    // `DD.txt`: dia do mês corrente.
+    if let Ok(d) = base.parse::<u32>() {
+        if (1..=31).contains(&d) {
+            return Some((ano, mes, d));
+        }
+    }
+    Some((ano, mes, dia))
+}
+
+/// Dois caminhos apontam para o mesmo ficheiro? Compara primeiro
+/// pela forma canónica (resolve `.`, `..` e links) e, se a
+/// canonização falhar, pela igualdade directa.
+fn mesmo_ficheiro(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => a == b,
+    }
+}
+
+/// Lê o mapa a carregar (C7 — fusão OPEC ao carregar): um
+/// `comercial-AAAA-MM-DD.txt` nunca vai ao ar sozinho.
+///
+/// Quando o caminho é um comercial órfão, fundem-se os comerciais
+/// no mapa do dia principal com `mapa_dia::ler_mapa_do_dia_fundido`
+/// e devolve-se o caminho do principal com o texto fundido. Sem
+/// principal, o comercial vai sozinho (último recurso — o texto já
+/// foi lido pela fusão). Sem data válida no nome, ou se a fusão não
+/// devolver nada (ex.: principal ilegível), lê-se o ficheiro como
+/// antes — a carga nunca falha por causa da fusão.
+///
+/// O2-N3 (2.ª ronda): carregar o mapa PRINCIPAL directo também
+/// funde o `comercial-AAAA-MM-DD.txt` órfão ao lado — antes, a
+/// fusão só disparava quando o caminho escolhido ERA o ficheiro
+/// comercial, e os comerciais programados sumiam do ar em
+/// silêncio. A fusão só vale quando o ficheiro escolhido É o mapa
+/// do dia principal para a sua data (compara-se com o principal da
+/// ordem de busca): um mapa especial ou de outro dia, escolhido à
+/// mão, não herda os comerciais do dia corrente.
+///
+/// Devolve `(caminho_efectivo, conteudo, fundido)`: `fundido` é
+/// `true` quando os comerciais foram fundidos num mapa principal.
+fn ler_mapa_para_carregar(caminho_mapa: &str) -> Result<(PathBuf, String, bool), String> {
+    let caminho = PathBuf::from(caminho_mapa);
+    if let Some((ano, mes, dia)) = data_de_ficheiro_comercial(&caminho) {
+        if let Some(pasta_mapas) = caminho.parent().map(|p| p.to_path_buf()) {
+            let dia_semana = mapa_dia::dia_semana_pt(ano, mes, dia);
+            if let Some((principal, texto)) =
+                mapa_dia::ler_mapa_do_dia_fundido(&pasta_mapas, ano, mes, dia, dia_semana)
+            {
+                if principal != caminho {
+                    return Ok((principal, texto, true));
+                }
+                return Ok((caminho, texto, false));
+            }
+        }
+    }
+    // O2-N3: o principal directo funde o comercial órfão ao lado.
+    if caminho.is_file() {
+        if let Some(pasta_mapas) = caminho.parent().map(|p| p.to_path_buf()) {
+            if let Some((ano, mes, dia)) = data_do_mapa(&caminho) {
+                let dia_semana = mapa_dia::dia_semana_pt(ano, mes, dia);
+                if let Some((principal, texto)) =
+                    mapa_dia::ler_mapa_do_dia_fundido(&pasta_mapas, ano, mes, dia, dia_semana)
+                {
+                    if mesmo_ficheiro(&principal, &caminho) {
+                        let fundido =
+                            mapa_dia::caminho_comercial_do_dia(&pasta_mapas, ano, mes, dia)
+                                .is_file();
+                        return Ok((principal, texto, fundido));
+                    }
+                }
+            }
+        }
+    }
+    let conteudo = std::fs::read_to_string(&caminho)
+        .map_err(|e| format!("Não foi possível ler o mapa \"{caminho_mapa}\": {e}"))?;
+    Ok((caminho, conteudo, false))
+}
+
+/// Quem pede a carga do mapa do dia — decide o portão e a limpeza
+/// da fila (O3-N1 + O1-N1, 2.ª ronda). Há UM caminho canónico de
+/// carga (`carregar_mapa_com_modo`); o que muda é o modo.
+enum ModoCargaMapa {
+    /// Carga pedida pelo operador ("Carregar mapa", "Actualizar
+    /// fila"): exige sessão com `CarregarMapaDia` (nº 10) e
+    /// SUBSTITUI a fila (`limpar_fila`, H16 — com confirmação na
+    /// UI). É o único modo que aceita um caminho arbitrário.
+    Manual,
+    /// Carga da máquina (arranque e virada do dia): NÃO exige
+    /// sessão quando não há sessão — a estação tem de arrancar e
+    /// virar o dia sem operador — e PRESERVA os itens manuais e as
+    /// pausas em espera (`limpar_fila_preservando_manuais`, O1-N1).
+    /// Só carrega o mapa do dia actual, sugerido pela ordem de
+    /// busca: o chamador nunca escolhe um caminho, por isso não há
+    /// nada aqui para um Visitante com JS abusar. D1-R3-1: COM
+    /// sessão activa, a via do sistema exige `CarregarMapaDia` e a
+    /// pasta base tem de ser a base persistida (ver
+    /// `carregar_mapa_do_dia_sistema_interno`). D3-R4-1: a VIRADA
+    /// fica isenta desse portão — com a virada devida, a carga
+    /// corre mesmo com sessão sem `CarregarMapaDia` (a virada é um
+    /// evento de sistema, não uma acção de utilizador).
+    Sistema,
+}
+
+/// Corpo de `motor_carregar_mapa` sem o invólucro Tauri (para os
+/// testes): `app` é `None` nos testes (sem preferências guardadas).
+/// É a via MANUAL (`ModoCargaMapa::Manual`): com portão e com
+/// substituição total da fila.
 fn motor_carregar_mapa_interno(
     estado: &EstadoApp,
     app: Option<&tauri::AppHandle>,
     caminho_mapa: String,
     pasta_base: String,
-    automatico: Option<bool>,
 ) -> Result<(EstadoMotor, Vec<String>), String> {
-    // A1: carregar o mapa do dia precisa de sessão com CarregarMapaDia
-    // (nº 10) — excepto as cargas automáticas do sistema (arranque e
-    // virar do dia), que não são acções de um operador.
-    if !automatico.unwrap_or(false) {
-        exigir_permissao(&estado, Permissao::CarregarMapaDia, "carregar o mapa do dia")?;
+    carregar_mapa_com_modo(estado, app, caminho_mapa, pasta_base, ModoCargaMapa::Manual)
+}
+
+/// D3-R4-1: `true` quando a virada do dia está mesmo devida — o
+/// MESMO predicado que o tique da UI usa (`motor_verificar_agendador`
+/// → `precisa_trocar_dia`): a agenda é de outro dia e o bloco
+/// noturno já terminou. É uma leitura pura do motor (sem
+/// `verificar_agendador`, que avança blocos) — a data da agenda só
+/// muda numa carga de mapa e o bloco noturno é função da agenda e
+/// do relógio, por isso o valor é o mesmo que o tique acabou de
+/// ler. Sem agenda, nunca há virada devida (o arranque não é uma
+/// virada).
+fn virada_devida(estado: &EstadoApp) -> bool {
+    let (agenda_data, em_noturno) = match estado.motor.lock() {
+        Ok(motor) => (
+            motor.agenda().map(|a| a.date.clone()),
+            motor.em_bloco_noturno(),
+        ),
+        Err(_) => return false,
+    };
+    agendador::precisa_trocar_dia(
+        agenda_data.as_deref(),
+        em_noturno,
+        &agendador::data_corrente_emissora(),
+    )
+}
+
+/// Carga do mapa do dia pela via do SISTEMA (O3-N1, 2.ª ronda):
+/// arranque e virada do dia. Não exige sessão de operador quando
+/// não há sessão e só carrega o mapa do dia actual (ordem de busca
+/// em `mapa_dia.rs`): o chamador NÃO escolhe um caminho arbitrário.
+/// A fila é limpa com `limpar_fila_preservando_manuais` (O1-N1).
+/// Devolve (estado, avisos, caminho efectivo do mapa carregado).
+/// Sem mapa para o dia, devolve erro explicativo (a UI pede o mapa
+/// ao operador).
+/// D1-R3-1 (3.ª ronda): a via do sistema é para "sem operador" —
+/// com sessão activa, exige `CarregarMapaDia` (um Visitante com JS
+/// não força o recarregamento do mapa) e a pasta base tem de ser a
+/// base persistida (não se reaponta a estação por aqui).
+/// D3-R4-1 (4.ª ronda): a VIRADA fica ISENTA do portão — é um
+/// evento de sistema, não uma acção de utilizador: com sessão
+/// activa e a virada devida (ver `virada_devida`), a carga corre
+/// mesmo sem `CarregarMapaDia`. A isenção é decidida NO BACKEND,
+/// pelo predicado da virada — nenhum booleano vindo do cliente: um
+/// Visitante com JS que chame o comando fora da virada continua a
+/// ser recusado, e a pasta base continua validada contra a
+/// persistida. `ModoCargaMapa::Sistema` mantém um único chamador
+/// de produção (esta função).
+fn carregar_mapa_do_dia_sistema_interno(
+    estado: &EstadoApp,
+    app: Option<&tauri::AppHandle>,
+    pasta_base: String,
+) -> Result<(EstadoMotor, Vec<String>, String), String> {
+    // (O1-R4-1: a sessão é lida UMA vez, sob um só lock, e o
+    // portão verifica-se sobre esse instantâneo — o `Mutex` não é
+    // reentrante e voltar a trancar dentro de `exigir_permissao`
+    // deixava um login cair entre as duas leituras.)
+    let sessao = match estado.sessao.lock() {
+        Ok(sessao) => sessao.clone(),
+        Err(e) => return Err(format!("Sessão bloqueada: {e}")),
+    };
+    // D3-R4-1: com sessão activa, o portão só se aplica quando NÃO
+    // há virada devida — na virada, a carga do sistema corre mesmo
+    // com Visitante (ou senha temporária): a grade do dia novo tem
+    // de entrar no ar independentemente de quem estiver com sessão
+    // activa. Sem sessão, corre como antes.
+    if sessao.is_some() && !virada_devida(estado) {
+        exigir_permissao_em(
+            &sessao,
+            Permissao::CarregarMapaDia,
+            "carregar o mapa do dia pela via do sistema",
+        )?;
     }
-    let caminho = PathBuf::from(&caminho_mapa);
+    let base = validar_pasta_base_sistema(estado, app, &pasta_base)?;
+    let caminho = sugerir_mapa_do_dia_interno(&base).ok_or_else(|| {
+        "Nenhum mapa do dia encontrado em Mapas/ — use «Carregar mapa» para escolher o ficheiro .txt do dia."
+            .to_string()
+    })?;
+    let (estado_motor, avisos) = carregar_mapa_com_modo(
+        estado,
+        app,
+        caminho.clone(),
+        pasta_base,
+        ModoCargaMapa::Sistema,
+    )?;
+    Ok((estado_motor, avisos, caminho))
+}
+
+/// Carga canónica do mapa do dia (manual ou de sistema): lê o mapa
+/// (com fusão do comercial órfão, C7/O2-N3), prepara a base,
+/// define a agenda e enche a fila. O portão e a limpeza da fila
+/// dependem do modo — ver `ModoCargaMapa`.
+fn carregar_mapa_com_modo(
+    estado: &EstadoApp,
+    app: Option<&tauri::AppHandle>,
+    caminho_mapa: String,
+    pasta_base: String,
+    modo: ModoCargaMapa,
+) -> Result<(EstadoMotor, Vec<String>), String> {
+    match modo {
+        // H18: carregar o mapa do dia precisa SEMPRE de sessão com
+        // CarregarMapaDia (nº 10) — o portão NÃO pode depender de
+        // um booleano vindo do cliente (`automatico`): um Visitante
+        // com execução de JS no WebView carregava outro mapa no ar.
+        ModoCargaMapa::Manual => {
+            exigir_permissao(estado, Permissao::CarregarMapaDia, "carregar o mapa do dia")?;
+        }
+        // O3-N1: a carga da máquina NÃO passa pelo portão quando
+        // não há sessão — o arranque e a virada do dia têm de
+        // correr sem sessão de operador (a sessão vive só enquanto
+        // a app está aberta; um reinício nocturno deixava a estação
+        // sem mapa do dia). D1-R3-1: o portão vive em
+        // `carregar_mapa_do_dia_sistema_interno` — com sessão
+        // activa sem `CarregarMapaDia`, a via do sistema recusa-se
+        // antes de chegar aqui. Não há risco de bypass por esta
+        // via: este modo não aceita caminho arbitrário (só o mapa
+        // do dia actual) e a pasta base é validada contra a base
+        // persistida.
+        ModoCargaMapa::Sistema => {}
+    }
     let base = PathBuf::from(&pasta_base);
-    let conteudo = std::fs::read_to_string(&caminho)
-        .map_err(|e| format!("Não foi possível ler o mapa \"{caminho_mapa}\": {e}"))?;
+    // C7: um `comercial-*` nunca substitui o mapa principal sozinho
+    // — ver `ler_mapa_para_carregar`.
+    let (caminho, conteudo, fundido) = ler_mapa_para_carregar(&caminho_mapa)?;
 
     // Pastas, registro de códigos e cadastros — partilhado com
     // `preparar_base`, para os Spaces não dependerem do mapa.
-    let preparada = preparar_base_interno(&estado, &base)?;
+    let preparada = preparar_base_interno(estado, &base)?;
     let BasePreparada {
         pastas,
         emergencia,
@@ -1026,6 +1437,18 @@ fn motor_carregar_mapa_interno(
     let hoje = agendador::data_corrente_emissora();
     let (ano, mes, dia, dia_semana, _, _) = mapa_dia::data_hora_emissora(agora);
     let mut avisos: Vec<String> = Vec::new();
+    // C7: dizer ao operador que os comerciais foram fundidos — o
+    // mapa carregado é o principal, não o comercial sozinho.
+    if fundido {
+        if let Some(nome) = PathBuf::from(&caminho_mapa)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+        {
+            avisos.push(format!(
+                "Mapa do dia: os comerciais de \"{nome}\" foram fundidos no mapa principal."
+            ));
+        }
+    }
     let mut blocos_grade: Option<Vec<GradeBlock>> = None;
     // A1: os itens fixos da grade chegam ao ar com hora_fixa.
     let mut itens_fixos_grade: Vec<MapEntry> = Vec::new();
@@ -1042,7 +1465,15 @@ fn motor_carregar_mapa_interno(
                     if itens_fixos.is_empty() {
                         String::new()
                     } else {
-                        format!(", {} {}", itens_fixos.len(), if itens_fixos.len() == 1 { "item fixo" } else { "itens fixos" })
+                        format!(
+                            ", {} {}",
+                            itens_fixos.len(),
+                            if itens_fixos.len() == 1 {
+                                "item fixo"
+                            } else {
+                                "itens fixos"
+                            }
+                        )
                     }
                 ));
                 blocos_grade = Some(blocos);
@@ -1069,6 +1500,22 @@ fn motor_carregar_mapa_interno(
             .lock()
             .map_err(|e| format!("Motor bloqueado: {e}"))?;
         motor.definir_emergencia(emergencia.clone());
+        // H16 (manual): "Carregar mapa" SUBSTITUI a fila — antes,
+        // cada carga acrescentava itens (`carregar_mapa` só faz
+        // `push_back`) e recarregar duplicava a fila. Limpa-se
+        // primeiro (o item no ar não é tocado; itens de blocos
+        // LOCKED ficam, como no `limpar_fila` — o motor regista
+        // cada saída no log).
+        // O1-N1 (sistema): a virada automática NÃO substitui a
+        // fila — preserva os itens manuais e as pausas em espera
+        // (e os LOCKED) e só descarta a programação do dia
+        // anterior, com o motivo "removido na virada automática
+        // do dia" (nunca "pelo operador") e um aviso em
+        // `avisos_agenda` quando preserva itens.
+        match modo {
+            ModoCargaMapa::Manual => motor.limpar_fila(),
+            ModoCargaMapa::Sistema => motor.limpar_fila_preservando_manuais(),
+        }
         let erros = motor.carregar_mapa(&conteudo, &registro, &mut resolver);
         erros
             .iter()
@@ -1123,18 +1570,20 @@ fn motor_carregar_mapa_interno(
     // Guardar o mapa e a pasta base nas preferências (o arranque
     // seguinte sugere o mapa do dia a partir daqui). Se falhar, o
     // mapa já está carregado — não vale a pena falhar o comando.
+    // C7: guarda-se o mapa EFECTIVO (o principal, quando houve
+    // fusão) — não o comercial órfão.
     if let Some(app) = app {
         let _ = guardar_preferencias_arquivo(
             app,
             &Preferencias {
-                ultimo_mapa: Some(caminho_mapa.clone()),
+                ultimo_mapa: Some(caminho.to_string_lossy().into_owned()),
                 pasta_base: Some(pasta_base.clone()),
             },
         );
     }
     // A3: as entradas do mapa carregado (saltos por hora passada,
     // avisos) vão logo para o CSV diário.
-    descarregar_log_diario(&estado);
+    descarregar_log_diario(estado);
     Ok((estado.estado_motor()?, avisos))
 }
 
@@ -1275,15 +1724,26 @@ fn motor_carregar_grade(
     estado: State<EstadoApp>,
     caminho_grade: String,
     pasta_base: String,
-    automatico: Option<bool>,
 ) -> Result<(EstadoMotor, Vec<String>, usize), String> {
-    // A1: como `motor_carregar_mapa` — a carga automática do sistema
-    // (arranque/virar do dia) não precisa de sessão de operador.
-    if !automatico.unwrap_or(false) {
-        exigir_permissao(&estado, Permissao::CarregarMapaDia, "carregar a grade do dia")?;
-    }
+    motor_carregar_grade_interno(&estado, caminho_grade, pasta_base)
+}
+
+/// Corpo de `motor_carregar_grade` sem o invólucro Tauri (para os
+/// testes).
+fn motor_carregar_grade_interno(
+    estado: &EstadoApp,
+    caminho_grade: String,
+    pasta_base: String,
+) -> Result<(EstadoMotor, Vec<String>, usize), String> {
+    // H18: como `motor_carregar_mapa` — o portão é sempre verificado
+    // no backend, sem bypass por booleano do cliente.
+    exigir_permissao(
+        estado,
+        Permissao::CarregarMapaDia,
+        "carregar a grade do dia",
+    )?;
     let base = PathBuf::from(&pasta_base);
-    let preparada = preparar_base_interno(&estado, &base)?;
+    let preparada = preparar_base_interno(estado, &base)?;
     let BasePreparada {
         pastas,
         registro,
@@ -1299,7 +1759,15 @@ fn motor_carregar_grade(
         if itens_fixos.is_empty() {
             String::new()
         } else {
-            format!(", {} {}", itens_fixos.len(), if itens_fixos.len() == 1 { "item fixo" } else { "itens fixos" })
+            format!(
+                ", {} {}",
+                itens_fixos.len(),
+                if itens_fixos.len() == 1 {
+                    "item fixo"
+                } else {
+                    "itens fixos"
+                }
+            )
         }
     ));
     let ficheiros = FsFileStore;
@@ -1340,19 +1808,22 @@ fn pasta_base_por_omissao() -> String {
 /// cadastros) sem carregar nenhum mapa — é o arranque dos Spaces
 /// (AU-M13). Devolve as pastas registadas e o estado da emergência.
 #[tauri::command]
-fn preparar_base(
-    estado: State<EstadoApp>,
+fn preparar_base(estado: State<EstadoApp>, pasta_base: String) -> Result<PreparacaoBase, String> {
+    preparar_base_com_portao(&estado, pasta_base)
+}
+
+/// Corpo de `preparar_base` sem o invólucro Tauri (para os testes).
+fn preparar_base_com_portao(
+    estado: &EstadoApp,
     pasta_base: String,
-    automatico: Option<bool>,
 ) -> Result<PreparacaoBase, String> {
-    // A1: preparar a base precisa de sessão com CarregarMapaDia
-    // (nº 10) — excepto no arranque automático (o ar toca sozinho
-    // sem operador; os Spaces ficam prontos sem mapa).
-    if !automatico.unwrap_or(false) {
-        exigir_permissao(&estado, Permissao::CarregarMapaDia, "preparar a pasta base")?;
-    }
+    // H18: como `motor_carregar_mapa` — preparar a base precisa
+    // sempre de sessão com CarregarMapaDia (nº 10); o arranque
+    // automático NÃO passa por aqui — a carga do sistema (O3-N1)
+    // prepara a base por dentro, sem sessão.
+    exigir_permissao(estado, Permissao::CarregarMapaDia, "preparar a pasta base")?;
     let base = PathBuf::from(&pasta_base);
-    let preparada = preparar_base_interno(&estado, &base)?;
+    let preparada = preparar_base_interno(estado, &base)?;
     Ok(PreparacaoBase {
         pastas: preparada.pastas_registadas,
         emergencia_vazia: preparada.emergencia.is_empty(),
@@ -1453,7 +1924,11 @@ fn motor_parar(estado: State<EstadoApp>) -> Result<EstadoMotor, String> {
 
 #[tauri::command]
 fn motor_pular(estado: State<EstadoApp>) -> Result<EstadoMotor, String> {
-    exigir_permissao(&estado, Permissao::AvancarAudio, "pular para o próximo áudio")?;
+    exigir_permissao(
+        &estado,
+        Permissao::AvancarAudio,
+        "pular para o próximo áudio",
+    )?;
     let mut motor = estado
         .motor
         .lock()
@@ -1464,11 +1939,7 @@ fn motor_pular(estado: State<EstadoApp>) -> Result<EstadoMotor, String> {
 
 #[tauri::command]
 fn motor_limpar_fila(estado: State<EstadoApp>) -> Result<EstadoMotor, String> {
-    exigir_permissao(
-        &estado,
-        Permissao::RemoverInsercoesFila,
-        "limpar a fila",
-    )?;
+    exigir_permissao(&estado, Permissao::RemoverInsercoesFila, "limpar a fila")?;
     let mut motor = estado
         .motor
         .lock()
@@ -1509,6 +1980,117 @@ fn motor_adicionar_manual(
     Ok(motor.estado())
 }
 
+// ─── Inserção na fila por posição (itens 2 e 3 do feedback v0.1.0) ───
+// Os largares (drop) na fila e o botão "＋ Pausa" inserem na posição
+// largada (0 = a seguir ao item atual); o motor segura a pausa até
+// o operador a pular (ver `radio-core`, `inserir_pausa_em`).
+
+/// Insere uma pausa manual no fim da fila.
+#[tauri::command]
+fn motor_inserir_pausa(estado: State<EstadoApp>) -> Result<EstadoMotor, String> {
+    motor_inserir_pausa_interno(&estado)
+}
+
+fn motor_inserir_pausa_interno(estado: &EstadoApp) -> Result<EstadoMotor, String> {
+    exigir_permissao(
+        estado,
+        Permissao::AdicionarInsercoesFila,
+        "inserir uma pausa na fila",
+    )?;
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.inserir_pausa();
+    Ok(motor.estado())
+}
+
+/// Insere uma pausa manual na posição `indice` da fila (0 = a
+/// seguir ao item atual; `indice >= len` = no fim). É o botão
+/// "＋ Pausa" da fila e o largar do botão "Pausa" dos Spaces.
+/// `indice` é o índice da UI (o da lista que o operador vê); o
+/// motor traduz-o para o índice cru (H4).
+#[tauri::command]
+fn motor_inserir_pausa_em(estado: State<EstadoApp>, indice: usize) -> Result<EstadoMotor, String> {
+    motor_inserir_pausa_em_interno(&estado, indice)
+}
+
+fn motor_inserir_pausa_em_interno(
+    estado: &EstadoApp,
+    indice: usize,
+) -> Result<EstadoMotor, String> {
+    exigir_permissao(
+        estado,
+        Permissao::AdicionarInsercoesFila,
+        "inserir uma pausa na fila",
+    )?;
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.inserir_pausa_em(indice);
+    Ok(motor.estado())
+}
+
+/// Insere um item manual na posição `indice` da fila (0 = a seguir
+/// ao item atual; `indice >= len` = no fim). Caminho canónico dos
+/// largares (drop) na UI: um ficheiro largado na fila entra aqui
+/// já resolvido (título, caminho, ganho e loop dados). `ganho` é
+/// o volume em percentagem (0–100), como nos botões dos Spaces.
+/// `indice` é o índice da UI (o da lista que o operador vê); o
+/// motor traduz-o para o índice cru (H4).
+#[tauri::command]
+fn motor_inserir_item_em(
+    estado: State<EstadoApp>,
+    indice: usize,
+    tipo: String,
+    titulo: String,
+    caminho: Option<String>,
+    ganho: Option<f64>,
+    repetir: Option<bool>,
+) -> Result<EstadoMotor, String> {
+    motor_inserir_item_em_interno(
+        &estado,
+        indice,
+        &tipo,
+        &titulo,
+        caminho.as_deref(),
+        ganho,
+        repetir,
+    )
+}
+
+fn motor_inserir_item_em_interno(
+    estado: &EstadoApp,
+    indice: usize,
+    tipo: &str,
+    titulo: &str,
+    caminho: Option<&str>,
+    ganho: Option<f64>,
+    repetir: Option<bool>,
+) -> Result<EstadoMotor, String> {
+    exigir_permissao(
+        estado,
+        Permissao::AdicionarInsercoesFila,
+        "inserir um item na fila",
+    )?;
+    let kind = tipo_para_kind(tipo)?;
+    let item = ItemResolvido::manual(
+        kind,
+        titulo.to_string(),
+        caminho.map(PathBuf::from),
+        QueueOrigin::Manual,
+        ganho.map(|g| (g / 100.0) as f32).unwrap_or(1.0),
+        repetir.unwrap_or(false),
+    );
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    motor.inserir_item_em(indice, item);
+    Ok(motor.estado())
+}
+
 /// Dispara um código da botoneira (ex.: `VH`, `55`, `VHTVP1`):
 /// resolve o código para ficheiro com as pastas e o registro
 /// carregados, e insere o item a seguir ao item atual, sem parar
@@ -1521,8 +2103,38 @@ fn motor_botoneria(
     volume: Option<f64>,
     repetir: Option<bool>,
 ) -> Result<EstadoMotor, String> {
+    botoneira_interno(&app, &estado, codigo, volume, repetir, None)
+}
+
+/// Dispara um código da botoneira na posição `indice` da fila
+/// (0 = a seguir ao item atual): é o largar (drop) de um botão
+/// dos Spaces na fila (item 3 do feedback v0.1.0). Resolve o
+/// código para ficheiro como `motor_botoneria`, mas insere na
+/// posição largada em vez de a seguir ao item atual.
+#[tauri::command]
+fn motor_botoneria_em(
+    app: tauri::AppHandle,
+    estado: State<EstadoApp>,
+    codigo: String,
+    volume: Option<f64>,
+    repetir: Option<bool>,
+    indice: usize,
+) -> Result<EstadoMotor, String> {
+    botoneira_interno(&app, &estado, codigo, volume, repetir, Some(indice))
+}
+
+/// Corpo de `motor_botoneria` / `motor_botoneria_em`: `indice`
+/// `None` = a seguir ao item atual; `Some(i)` = na posição `i`.
+fn botoneira_interno(
+    app: &tauri::AppHandle,
+    estado: &EstadoApp,
+    codigo: String,
+    volume: Option<f64>,
+    repetir: Option<bool>,
+    indice: Option<usize>,
+) -> Result<EstadoMotor, String> {
     // A1: disparar a botoneira precisa de sessão com DispararSpaces (nº 17).
-    exigir_permissao(&estado, Permissao::DispararSpaces, "disparar os Spaces")?;
+    exigir_permissao(estado, Permissao::DispararSpaces, "disparar os Spaces")?;
     let (pastas, registro, registros) = {
         let p = estado
             .pastas
@@ -1551,7 +2163,7 @@ fn motor_botoneria(
     // código (antes era sempre 0, e o sorteio caía sempre no
     // primeiro ficheiro). O contador só avança com disparo bem
     // sucedido, mais abaixo.
-    let caminho_rodizio = caminho_rodizio(&app).ok();
+    let caminho_rodizio = caminho_rodizio(app).ok();
     let semente = caminho_rodizio
         .as_ref()
         .map(|c| rodizio::ler_contador(c, &codigo))
@@ -1611,19 +2223,30 @@ fn motor_botoneria(
         .lock()
         .map_err(|e| format!("Motor bloqueado: {e}"))?;
     let ganho = volume.map(|v| (v / 100.0) as f32).unwrap_or(1.0);
-    motor.adicionar_urgente_com_opcoes(
-        kind,
-        codigo,
-        caminho,
-        QueueOrigin::Manual,
-        ganho,
-        repetir.unwrap_or(false),
-    );
+    let repetir = repetir.unwrap_or(false);
+    match indice {
+        // Largar na fila (item 3 do feedback v0.1.0): o botão dos
+        // Spaces larga o seu ficheiro resolvido na posição largada.
+        Some(i) => motor.inserir_item_em(
+            i,
+            ItemResolvido::manual(kind, codigo, caminho, QueueOrigin::Manual, ganho, repetir),
+        ),
+        None => motor.adicionar_urgente_com_opcoes(
+            kind,
+            codigo,
+            caminho,
+            QueueOrigin::Manual,
+            ganho,
+            repetir,
+        ),
+    }
     Ok(motor.estado())
 }
 
 /// Reordena a fila do motor (`de` → `para`, 0 = próximo a ir ao ar).
-/// O item no ar não se move. Devolve o estado atualizado.
+/// O item no ar não se move. Devolve o estado atualizado. `de` e
+/// `para` são índices da UI (os da lista que o operador vê); o
+/// motor traduz-os para índices crus (H4).
 #[tauri::command]
 fn motor_mover_fila(
     estado: State<EstadoApp>,
@@ -1644,6 +2267,38 @@ fn motor_mover_fila(
         return Err(format!("Não foi possível mover o item {de} para {para}"));
     }
     Ok(motor.estado())
+}
+
+/// Remove um item da fila do motor (P0-4), por índice (0 = próximo
+/// a ir ao ar — o mesmo índice que a UI usa em `motor_mover_fila`
+/// e `motor_inserir_item_em`; o motor traduz o índice da UI para
+/// o índice cru — H4). A permissão é a da mesma família das
+/// outras mutações da fila (`RemoverInsercoesFila`, nº 12 — a mesma
+/// de `motor_limpar_fila`); a tabela de permissões não tem uma ação
+/// dedicada "remover um item". O motor recusa índice inválido e
+/// itens de blocos LOCKED (`remover_da_fila` devolve `None`) — o
+/// erro propaga-se para a UI em vez de fingir que removeu.
+#[tauri::command]
+fn motor_remover_da_fila(estado: State<EstadoApp>, indice: usize) -> Result<EstadoMotor, String> {
+    motor_remover_da_fila_interno(&estado, indice)
+}
+
+fn motor_remover_da_fila_interno(estado: &EstadoApp, indice: usize) -> Result<EstadoMotor, String> {
+    exigir_permissao(
+        estado,
+        Permissao::RemoverInsercoesFila,
+        "remover inserções da fila",
+    )?;
+    let mut motor = estado
+        .motor
+        .lock()
+        .map_err(|e| format!("Motor bloqueado: {e}"))?;
+    match motor.remover_da_fila(indice) {
+        Some(_) => Ok(motor.estado()),
+        None => Err(format!(
+            "Não foi possível remover o item {indice} da fila (índice inválido ou bloco bloqueado)."
+        )),
+    }
 }
 
 /// Volume (0–100) do item no ar, aplicado já — sem esperar pelo fim.
@@ -1667,7 +2322,9 @@ fn motor_definir_volume_atual(
     Ok(motor.estado())
 }
 
-/// Volume (0–100) de um item da fila, por índice (0 = próximo).
+/// Volume (0–100) de um item da fila, por índice da UI (0 =
+/// próximo, na lista que o operador vê — o motor traduz para o
+/// índice cru, H4).
 #[tauri::command]
 fn motor_definir_volume_fila(
     estado: State<EstadoApp>,
@@ -1706,7 +2363,9 @@ fn motor_definir_repetir_atual(
     Ok(motor.estado())
 }
 
-/// Liga/desliga o loop de um item da fila, por índice (0 = próximo).
+/// Liga/desliga o loop de um item da fila, por índice da UI (0 =
+/// próximo, na lista que o operador vê — o motor traduz para o
+/// índice cru, H4).
 #[tauri::command]
 fn motor_definir_repetir_fila(
     estado: State<EstadoApp>,
@@ -1741,10 +2400,43 @@ fn motor_disparar_pasta(
     volume: f64,
     repetir: bool,
 ) -> Result<EstadoMotor, String> {
+    disparar_pasta_interno(&app, &estado, codigo, volume, repetir, None)
+}
+
+/// Dispara uma pasta registada na posição `indice` da fila
+/// (0 = a seguir ao item atual): é o largar (drop) de uma pasta
+/// na fila (item 3 do feedback v0.1.0). Sorteia um ficheiro da
+/// pasta como `motor_disparar_pasta` (com rodízio e validade),
+/// mas insere-o na posição largada em vez de a seguir ao item
+/// atual. Uma pasta larga UM ficheiro resolvido dela — o sorteio
+/// (ou a hora certa) decide qual.
+#[tauri::command]
+fn motor_disparar_pasta_em(
+    app: tauri::AppHandle,
+    estado: State<EstadoApp>,
+    codigo: String,
+    volume: f64,
+    repetir: bool,
+    indice: usize,
+) -> Result<EstadoMotor, String> {
+    disparar_pasta_interno(&app, &estado, codigo, volume, repetir, Some(indice))
+}
+
+/// Corpo de `motor_disparar_pasta` / `motor_disparar_pasta_em`:
+/// `indice` `None` = a seguir ao item atual; `Some(i)` = na
+/// posição `i`.
+fn disparar_pasta_interno(
+    app: &tauri::AppHandle,
+    estado: &EstadoApp,
+    codigo: String,
+    volume: f64,
+    repetir: bool,
+    indice: Option<usize>,
+) -> Result<EstadoMotor, String> {
     // A1: tocar áudio das pastas precisa de sessão com
     // TocarAudioDasPastas (nº 20).
     exigir_permissao(
-        &estado,
+        estado,
         Permissao::TocarAudioDasPastas,
         "tocar áudio das pastas",
     )?;
@@ -1856,7 +2548,7 @@ fn motor_disparar_pasta(
     } else {
         // AU-A10: rodízio real com contador persistente por pasta
         // (antes era o nanossegundo atual, que podia repetir).
-        let indice = caminho_rodizio(&app)
+        let indice = caminho_rodizio(app)
             .ok()
             .and_then(|c| rodizio::indice_e_avancar(&c, &pasta.codigo, ficheiros.len()))
             .unwrap_or(0);
@@ -1866,25 +2558,43 @@ fn motor_disparar_pasta(
         "locucao" => "musica", // Locução ainda não tem tipo próprio no motor — ver docs.
         outro => outro,
     })?;
+    let titulo = format!(
+        "{} — {}",
+        pasta.nome,
+        escolhido
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    );
+    let ganho = (volume / 100.0) as f32;
+    let repetir = repetir || pasta.tipo == "trilha";
     let mut motor = estado
         .motor
         .lock()
         .map_err(|e| format!("Motor bloqueado: {e}"))?;
-    motor.adicionar_urgente_com_opcoes(
-        kind,
-        format!(
-            "{} — {}",
-            pasta.nome,
-            escolhido
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default()
+    match indice {
+        // Largar na fila (item 3 do feedback v0.1.0): o ficheiro
+        // sorteado da pasta entra na posição largada.
+        Some(i) => motor.inserir_item_em(
+            i,
+            ItemResolvido::manual(
+                kind,
+                titulo,
+                Some(escolhido),
+                QueueOrigin::Manual,
+                ganho,
+                repetir,
+            ),
         ),
-        Some(escolhido),
-        QueueOrigin::Manual,
-        (volume / 100.0) as f32,
-        repetir || pasta.tipo == "trilha",
-    );
+        None => motor.adicionar_urgente_com_opcoes(
+            kind,
+            titulo,
+            Some(escolhido),
+            QueueOrigin::Manual,
+            ganho,
+            repetir,
+        ),
+    }
     Ok(motor.estado())
 }
 
@@ -1954,6 +2664,109 @@ fn listar_ficheiros_registados(
     Ok(registro.ficheiros)
 }
 
+/// Um ficheiro de uma pasta registada, para a lista do painel
+/// Pastas (P0-1): nome, caminho, tipo da pasta, duração em ms
+/// (`None` = por medir — sem registo e sem ffmpeg) e código quando
+/// o ficheiro está registado em `registos.json`.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FicheiroDaPasta {
+    pub nome: String,
+    pub caminho: String,
+    pub tipo: String,
+    pub duracao_ms: Option<u64>,
+    pub codigo: Option<String>,
+}
+
+/// Lista os ficheiros de uma pasta registada (P0-1): nome, duração
+/// e código quando registado. Leitura só — não precisa de sessão
+/// (como `listar_pastas` e `listar_ficheiros_registados`).
+#[tauri::command]
+fn listar_ficheiros_pasta(
+    pasta_base: String,
+    codigo: String,
+) -> Result<Vec<FicheiroDaPasta>, String> {
+    listar_ficheiros_pasta_interno(&pasta_base, &codigo)
+}
+
+fn listar_ficheiros_pasta_interno(
+    pasta_base: &str,
+    codigo: &str,
+) -> Result<Vec<FicheiroDaPasta>, String> {
+    let base = PathBuf::from(pasta_base);
+    let pastas = ler_pastas_json(&base)?;
+    let pasta = pastas
+        .iter()
+        .find(|p| p.codigo == codigo)
+        .ok_or_else(|| format!("Não há nenhuma pasta registada com o código \"{codigo}\"."))?;
+    let dir = PathBuf::from(&pasta.caminho);
+    let entradas = std::fs::read_dir(&dir)
+        .map_err(|e| format!("Não foi possível ler a pasta {}: {e}", dir.display()))?;
+    // H26: a duração conhecida vem do resolvedor (registo central
+    // e, em falta, o sidecar `<ficheiro>.registro.json`) — sem
+    // decodificar e sem lançar o `ffmpeg` quando já há duração
+    // guardada; só em último caso se mede com `ffmpeg -i` (só
+    // metadados — ver `registrar.rs`). Sem ficheiro de registo,
+    // segue-se sem códigos nem durações registadas — a listagem não
+    // falha por causa disso.
+    let caminho_registo = base.join(NOME_FICHEIRO_REGISTO);
+    let registro = RegistroFicheiros::carregar_de_ficheiro(&caminho_registo).unwrap_or_default();
+    let pastas_core =
+        Pastas::carregar_de_ficheiro(&base).unwrap_or_else(|_| Pastas::nova(base.clone()));
+    let registro_codigos = {
+        let caminho_codigos = base.join("codigos.json");
+        if caminho_codigos.exists() {
+            RegistroCodigos::carregar_de_ficheiro(&caminho_codigos).unwrap_or_default()
+        } else {
+            RegistroCodigos::padrao()
+        }
+    };
+    let ficheiros_store = FsFileStore;
+    let mut resolver = Resolver::novo(&pastas_core, &registro_codigos, &ficheiros_store, 0);
+    resolver.com_registros(&registro, agora_epoch());
+    let mut ficheiros = Vec::new();
+    for entrada in entradas.flatten() {
+        let caminho = entrada.path();
+        if !caminho.is_file() {
+            continue;
+        }
+        let extensao = caminho
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        // Áudio (as 8 extensões do resolvedor) + texto ao vivo
+        // (`.txt` — a pasta de textos também se lista e insere).
+        let e_audio = radio_core::resolver::EXTENSOES_AUDIO.contains(&extensao.as_str());
+        if !e_audio && extensao != "txt" {
+            continue;
+        }
+        let nome = caminho
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let registado = registro.procurar_por_caminho(&caminho);
+        // H26: duração conhecida (registo, depois sidecar) antes de
+        // medir — sem decodificar o ficheiro.
+        let duracao_ms = resolver.duracao_conhecida(&caminho).or_else(|| {
+            if e_audio {
+                registrar::duracao_com_ffmpeg(&caminho)
+            } else {
+                None
+            }
+        });
+        ficheiros.push(FicheiroDaPasta {
+            nome,
+            caminho: caminho.to_string_lossy().into_owned(),
+            tipo: pasta.tipo.clone(),
+            duracao_ms,
+            codigo: registado.and_then(|r| r.codigo.clone()),
+        });
+    }
+    ficheiros.sort_by_key(|a| a.nome.to_lowercase());
+    Ok(ficheiros)
+}
+
 /// Guarda (cria ou actualiza) o registo de um ficheiro e devolve a
 /// lista completa. O código é único por ficheiro (só os comerciais
 /// partilham código, para o rodízio); um código já usado por outro
@@ -2004,6 +2817,9 @@ fn guardar_registo_ficheiro(
     if let Ok(mut rf) = estado.registro_ficheiros.lock() {
         *rf = registro.clone();
     }
+    // H12: o registo mudou — actualizar o motor para o log trazer o
+    // SHA-256 e o artista do ficheiro quando tocou.
+    ligar_registro_ao_motor(&estado, &registro);
     Ok(registro.ficheiros)
 }
 
@@ -2034,6 +2850,9 @@ fn remover_registo_ficheiro(
         ));
     }
     registro.guardar_em_ficheiro(&caminho_registo)?;
+    // H12: o registo mudou — actualizar o motor para o log trazer o
+    // SHA-256 e o artista do ficheiro quando tocou.
+    ligar_registro_ao_motor(&estado, &registro);
     if let Ok(mut rf) = estado.registro_ficheiros.lock() {
         *rf = registro.clone();
     }
@@ -2044,6 +2863,12 @@ fn remover_registo_ficheiro(
 /// para o registro central. Devolve quantos ficheiros foram
 /// importados ou actualizados. Um sidecar já importado (mesmo
 /// caminho) não conta outra vez — a verificação é idempotente.
+///
+/// C8: os valores do sidecar NÃO são aceites como estão — antes de
+/// importar, o SHA-256 e a duração são recalculados do ficheiro
+/// REAL (um sidecar forjado na LAN não pode inventar o hash nem a
+/// duração, nem suprimir/reactivar um spot com valores falsos). Um
+/// sidecar sem ficheiro real (em falta, ilegível) é ignorado.
 fn importar_sidecars_de_dir(dir: &Path, registro: &mut RegistroFicheiros) -> usize {
     let mut importados = 0usize;
     let Ok(entradas) = std::fs::read_dir(dir) else {
@@ -2062,13 +2887,30 @@ fn importar_sidecars_de_dir(dir: &Path, registro: &mut RegistroFicheiros) -> usi
             continue;
         };
         let ficheiro = dir.join(ficheiro_nome).to_string_lossy().into_owned();
-        match FicheiroRegistado::a_partir_de_sidecar(&texto, &ficheiro) {
-            Ok(registo) => {
-                if registro.adicionar(registo).is_ok() {
-                    importados += 1;
-                }
-            }
-            Err(_) => continue,
+        let Ok(mut registo) = FicheiroRegistado::a_partir_de_sidecar(&texto, &ficheiro) else {
+            continue;
+        };
+        // Verificação do ficheiro real (C8): sem ele, não se importa.
+        let caminho_real = Path::new(&ficheiro);
+        let Ok((sha256, md5)) = radio_core::track::hash_file(caminho_real) else {
+            continue;
+        };
+        let duracao_ms = radio_core::decode::decode_file(caminho_real)
+            .ok()
+            .map(|audio| audio.duracao_ms())
+            .or_else(|| registrar::duracao_com_ffmpeg(caminho_real));
+        registo.sha256 = Some(sha256);
+        registo.md5 = Some(md5);
+        registo.duracao_ms = duracao_ms;
+        // D1-N1 (2.ª ronda): as etiquetas do sidecar são ignoradas
+        // (`a_partir_de_sidecar` deixa-as a `None` — um sidecar
+        // forjado não pode inventar título/artista) — lêem-se do
+        // ficheiro real, como no registo pelo diálogo; sem isto, os
+        // spots reimportados ficavam com título/artista a `None`.
+        let etiquetas = radio_core::ler_etiquetas(caminho_real);
+        registo = registo.com_etiquetas(&etiquetas);
+        if registro.adicionar(registo).is_ok() {
+            importados += 1;
         }
     }
     importados
@@ -2104,6 +2946,9 @@ fn importar_sidecars(estado: State<EstadoApp>, pasta_base: String) -> Result<usi
         importados += importar_sidecars_de_dir(&base.join(pasta), &mut registro);
     }
     registro.guardar_em_ficheiro(&caminho_registo)?;
+    // H12: o registo mudou — actualizar o motor para o log trazer o
+    // SHA-256 e o artista do ficheiro quando tocou.
+    ligar_registro_ao_motor(&estado, &registro);
     if let Ok(mut rf) = estado.registro_ficheiros.lock() {
         *rf = registro;
     }
@@ -2114,12 +2959,27 @@ fn importar_sidecars(estado: State<EstadoApp>, pasta_base: String) -> Result<usi
 /// vigilância que faz a "auto-indexação" prometida pelo Registrar.
 ///
 /// Chamada de sistema, não acção de um operador (B2): a UI chama-a
-/// de 15 em 15 s, como `motor_verificar_agendador` — por isso NÃO
-/// tem portão de permissão (um Visitante não a pode usar para
-/// escrever nada: só re-lê o registo e importa sidecars novos para
-/// o registo em memória; a escrita no disco só acontece quando há
-/// sidecars novos). Não confundir com os comandos do motor, que
-/// exigem sessão com permissão (A1).
+/// de 15 em 15 s, como `motor_verificar_agendador`.
+///
+/// C8: a IMPORTAÇÃO exige sessão de Operador/Admin
+/// (RegistrarArquivos, nº 5) — sem sessão, nenhum sidecar entra no
+/// registo central: um PC da redação (ou qualquer máquina com
+/// escrita na partilha da `Entrada/`) já não consegue envenenar o
+/// registo central com sidecars forjados. E cada sidecar importado
+/// é verificado contra o ficheiro real (SHA-256 e duração
+/// recalculados, etiquetas lidas do ficheiro — ver
+/// `importar_sidecars_de_dir`).
+///
+/// O3-N9: SEM sessão, o comando NÃO falha — salta a importação (que
+/// continua com portão) e executa APENAS a re-resolução de
+/// marcadores a partir do `registos.json` relido do disco (ver
+/// `re_resolver_marcadores_sem_sessao`): o spot registado pela
+/// redacção entra no ar sem login. A re-resolução de sistema nunca
+/// importa sidecars nem reescreve `registos.json` (só lê).
+/// O3-R4-1: o caminho sem sessão só consome o mtime do
+/// `registos.json` — o mtime da `Entrada/` fica por consumir até
+/// haver sessão, para o primeiro tique com sessão importar os
+/// sidecars que chegaram durante a noite.
 ///
 /// De 15 em 15 s (a UI chama este comando) compara os mtimes de
 /// `registos.json` e da pasta `Entrada` com os da última
@@ -2131,6 +2991,27 @@ fn importar_sidecars(estado: State<EstadoApp>, pasta_base: String) -> Result<usi
 /// "Importar sidecars". Devolve quantos ficheiros foram indexados.
 #[tauri::command]
 fn verificar_entrada(estado: State<EstadoApp>, pasta_base: String) -> Result<usize, String> {
+    verificar_entrada_interno(&estado, pasta_base)
+}
+
+/// Corpo de `verificar_entrada` sem o invólucro Tauri (para os
+/// testes).
+fn verificar_entrada_interno(estado: &EstadoApp, pasta_base: String) -> Result<usize, String> {
+    // O3-N9: sem sessão, o comando NÃO falha — a importação de
+    // sidecars é que continua com portão (C8). A guarda do `Mutex`
+    // sai de âmbito ANTES do portão: o `Mutex` não é reentrante e
+    // `exigir_permissao` volta a trancar a sessão.
+    let sem_sessao = match estado.sessao.lock() {
+        Ok(sessao) => sessao.is_none(),
+        Err(e) => return Err(format!("Sessão bloqueada: {e}")),
+    };
+    if !sem_sessao {
+        exigir_permissao(
+            estado,
+            Permissao::RegistrarArquivos,
+            "verificar a pasta Entrada",
+        )?;
+    }
     let base = PathBuf::from(&pasta_base);
     let caminho_registo = base.join(NOME_FICHEIRO_REGISTO);
     let entrada = base.join("Entrada");
@@ -2140,6 +3021,32 @@ fn verificar_entrada(estado: State<EstadoApp>, pasta_base: String) -> Result<usi
         if *ultima == Some(atuais) {
             return Ok(0);
         }
+    }
+    if sem_sessao {
+        // O3-N9: caminho de sistema — SÓ a re-resolução de
+        // marcadores a partir do `registos.json` relido do disco.
+        // Nenhum sidecar é importado, nada é escrito no disco; a
+        // devolução é 0 (nada foi "indexado" na Entrada — a
+        // resolução avisa na agenda, ver `resolver_itens_sem_ficheiro`).
+        // O3-R4-1: o instantâneo é DOIS "vistos" num só — o do
+        // `registos.json` (re-resolução) e o da `Entrada/`
+        // (importação) — e o caminho sem sessão só pode consumir o
+        // primeiro: o mtime antigo da `Entrada/` fica guardado,
+        // para o primeiro tique COM sessão voltar a ver a mudança
+        // e importar os sidecars. Consumir os dois (como antes)
+        // fazia o sidecar largado durante a noite nunca ser
+        // importado. Enquanto a mudança da `Entrada/` estiver
+        // pendente, cada tique sem sessão volta a correr a
+        // re-resolução (idempotente, só lê o disco).
+        re_resolver_marcadores_sem_sessao(estado, &caminho_registo);
+        if let Ok(mut ultima) = estado.entrada_ultima.lock() {
+            let entrada_antiga = match &*ultima {
+                Some((_, entrada)) => *entrada,
+                None => None,
+            };
+            *ultima = Some((atuais.0, entrada_antiga));
+        }
+        return Ok(0);
     }
     let mut registro =
         RegistroFicheiros::carregar_de_ficheiro(&caminho_registo).unwrap_or_else(|_| {
@@ -2153,13 +3060,61 @@ fn verificar_entrada(estado: State<EstadoApp>, pasta_base: String) -> Result<usi
     if importados > 0 {
         registro.guardar_em_ficheiro(&caminho_registo)?;
     }
+    // H12: o registo foi relido (o Registrar pode tê-lo escrito
+    // noutro PC) — actualizar o motor para o log trazer o SHA-256
+    // do ficheiro quando tocou.
+    ligar_registro_ao_motor(estado, &registro);
     if let Ok(mut rf) = estado.registro_ficheiros.lock() {
         *rf = registro;
+    }
+    // H17: o registo mudou — re-resolver os marcadores sem ficheiro
+    // da fila com um resolvedor fresco do cadastro actual: o spot
+    // registado depois da carga entra sem "Actualizar fila".
+    // Best-effort (sem base preparada, não há nada para resolver).
+    if let Some((pastas, registro, registros)) = dados_resolver(estado) {
+        let ficheiros = FsFileStore;
+        let semente = estado.semente_mapa.lock().map(|s| *s).unwrap_or(0);
+        let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, semente);
+        resolver.com_registros(&registros, agora_epoch());
+        resolver_marcadores(estado, &mut resolver);
     }
     if let Ok(mut ultima) = estado.entrada_ultima.lock() {
         *ultima = Some(atuais);
     }
     Ok(importados)
+}
+
+/// O3-N9: re-resolução de marcadores SEM sessão (caminho de
+/// sistema, sem comando Tauri novo): re-lê `registos.json` do disco
+/// e re-resolve os marcadores "Por resolver" da fila, no lugar, com
+/// um resolvedor fresco do cadastro actual. NUNCA importa sidecars
+/// nem reescreve `registos.json` — só lê o disco e actualiza o
+/// estado em memória (cadastro e motor, para o log trazer o SHA-256
+/// — H12). Devolve quantos marcadores se resolveram. Sem base
+/// preparada, não há nada para resolver (0).
+fn re_resolver_marcadores_sem_sessao(estado: &EstadoApp, caminho_registo: &Path) -> usize {
+    let registros = RegistroFicheiros::carregar_de_ficheiro(caminho_registo).unwrap_or_else(|_| {
+        estado
+            .registro_ficheiros
+            .lock()
+            .map(|rf| rf.clone())
+            .unwrap_or_default()
+    });
+    // H12: o registo relido actualiza o motor (SHA-256 do log) e o
+    // cadastro em memória — sem escrever nada no disco.
+    ligar_registro_ao_motor(estado, &registros);
+    if let Ok(mut rf) = estado.registro_ficheiros.lock() {
+        *rf = registros;
+    }
+    // Best-effort (sem base preparada, não há nada para resolver).
+    let Some((pastas, registro, registros)) = dados_resolver(estado) else {
+        return 0;
+    };
+    let ficheiros = FsFileStore;
+    let semente = estado.semente_mapa.lock().map(|s| *s).unwrap_or(0);
+    let mut resolver = Resolver::novo(&pastas, &registro, &ficheiros, semente);
+    resolver.com_registros(&registros, agora_epoch());
+    resolver_marcadores(estado, &mut resolver)
 }
 
 /// Escreve (ou reescreve) o sidecar `<ficheiro>.registro.json` ao
@@ -2181,7 +3136,7 @@ fn escrever_sidecar(registo: &FicheiroRegistado) -> Result<(), String> {
         None => "null".to_string(),
     };
     let json = format!(
-        "{{\n  \"ficheiro\": \"{}\",\n  \"sha256\": {},\n  \"md5\": {},\n  \"duracao_ms\": {},\n  \"registado_em\": \"{}\",\n  \"codigo\": {},\n  \"tipo\": \"{}\",\n  \"valido_de\": {},\n  \"valido_ate\": {}\n}}",
+        "{{\n  \"ficheiro\": \"{}\",\n  \"sha256\": {},\n  \"md5\": {},\n  \"duracao_ms\": {},\n  \"registado_em\": \"{}\",\n  \"codigo\": {},\n  \"tipo\": \"{}\",\n  \"titulo\": {},\n  \"artista\": {},\n  \"valido_de\": {},\n  \"valido_ate\": {}\n}}",
         registo.nome,
         registo
             .sha256
@@ -2204,6 +3159,10 @@ fn escrever_sidecar(registo: &FicheiroRegistado) -> Result<(), String> {
             .map(|c| format!("\"{c}\""))
             .unwrap_or_else(|| "null".to_string()),
         registo.tipo.id(),
+        // Etiquetas ID3 (H12): escapadas como JSON — um artista com
+        // aspas não pode partir o sidecar.
+        serde_json::to_string(&registo.titulo).unwrap_or_else(|_| "null".to_string()),
+        serde_json::to_string(&registo.artista).unwrap_or_else(|_| "null".to_string()),
         iso(registo.valido_de),
         iso(registo.valido_ate),
     );
@@ -2313,6 +3272,196 @@ fn motor_dispositivos() -> Vec<String> {
     }
 }
 
+// ─── Comandos Tauri: pré-escuta (CUE, P0-6) ─────────────────────────
+//
+// Ouvir um ficheiro sem ir ao ar: canal separado do playout (outro
+// anel, outro dispositivo, outra thread — ver `audio.rs`,
+// `RuntimePreEscuta`). A pré-escuta nunca toca no motor nem no log
+// de execução. Todos os comandos exigem a permissão Pré-escuta
+// (nº 19) — o Visitante é só leitura e não ouve.
+
+// Nome do ficheiro da configuração da pré-escuta (dispositivo CUE)
+// na pasta de configuração da app. Ficheiro próprio (não vai para
+// as preferências nem para o layout): as preferências são
+// reescritas por inteiro noutros fluxos (`guardarPreferencias`,
+// carregar o mapa) e apagariam a escolha do dispositivo.
+const NOME_FICHEIRO_PRE_ESCUTA: &str = "playit-pre-escuta.json";
+
+fn caminho_pre_escuta(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(dir_config(app)?.join(NOME_FICHEIRO_PRE_ESCUTA))
+}
+
+/// Lê a configuração da pré-escuta; sem ficheiro (ou corrompido),
+/// devolve a omissão (dispositivo por configurar) — nunca falha o
+/// arranque por causa disto.
+fn ler_config_pre_escuta(app: &tauri::AppHandle) -> ConfigPreEscuta {
+    let Ok(caminho) = caminho_pre_escuta(app) else {
+        return ConfigPreEscuta::default();
+    };
+    let Ok(texto) = std::fs::read_to_string(&caminho) else {
+        return ConfigPreEscuta::default();
+    };
+    serde_json::from_str(&texto).unwrap_or_default()
+}
+
+fn guardar_config_pre_escuta(
+    app: &tauri::AppHandle,
+    config: &ConfigPreEscuta,
+) -> Result<(), String> {
+    let dir = dir_config(app)?;
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Não foi possível criar {}: {e}", dir.display()))?;
+    let caminho = caminho_pre_escuta(app)?;
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("Não foi possível serializar a configuração da pré-escuta: {e}"))?;
+    std::fs::write(&caminho, json)
+        .map_err(|e| format!("Não foi possível escrever {}: {e}", caminho.display()))
+}
+
+/// Título a mostrar na pré-escuta: o título dado pela UI, ou o nome
+/// do ficheiro sem extensão.
+fn titulo_ficheiro(caminho: &str, titulo: Option<String>) -> String {
+    if let Some(t) = titulo.filter(|t| !t.trim().is_empty()) {
+        return t;
+    }
+    Path::new(caminho)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| caminho.to_string())
+}
+
+/// Pré-escuta (CUE) de um ficheiro, no dispositivo configurado:
+/// ouve sem ir ao ar. `origem` é `"ficheiro"` (Pastas) ou `"fila"`;
+/// `indice_fila` é o índice na fila (UI) quando a origem é `"fila"`.
+/// Sem dispositivo configurado, ou com o dispositivo do ar, o
+/// comando falha com o aviso (a UI mostra-o antes de tentar).
+#[tauri::command]
+fn pre_escutar(
+    estado: State<EstadoApp>,
+    caminho: String,
+    titulo: Option<String>,
+    origem: Option<String>,
+    indice_fila: Option<usize>,
+) -> Result<EstadoPreEscuta, String> {
+    pre_escutar_interno(&estado, &caminho, titulo, origem, indice_fila)
+}
+
+fn pre_escutar_interno(
+    estado: &EstadoApp,
+    caminho: &str,
+    titulo: Option<String>,
+    origem: Option<String>,
+    indice_fila: Option<usize>,
+) -> Result<EstadoPreEscuta, String> {
+    exigir_permissao(estado, Permissao::PreEscuta, "pré-escutar áudio")?;
+    // O dispositivo do ar neste momento (None = áudio desligado):
+    // a pré-escuta recusa-o para não sair no ar.
+    let dispositivo_ar = {
+        let audio = estado
+            .audio
+            .lock()
+            .map_err(|e| format!("Áudio bloqueado: {e}"))?;
+        audio.dispositivo.clone()
+    };
+    let mut cue = estado
+        .pre_escuta
+        .lock()
+        .map_err(|e| format!("Pré-escuta bloqueada: {e}"))?;
+    cue.iniciar(
+        Path::new(caminho),
+        &titulo_ficheiro(caminho, titulo),
+        origem.as_deref().unwrap_or("ficheiro"),
+        indice_fila,
+        dispositivo_ar.as_deref(),
+    )
+}
+
+/// Para a pré-escuta (o ar e o motor ficam intactos).
+#[tauri::command]
+fn parar_pre_escuta(estado: State<EstadoApp>) -> Result<EstadoPreEscuta, String> {
+    parar_pre_escuta_interno(&estado)
+}
+
+fn parar_pre_escuta_interno(estado: &EstadoApp) -> Result<EstadoPreEscuta, String> {
+    exigir_permissao(estado, Permissao::PreEscuta, "parar a pré-escuta")?;
+    let mut cue = estado
+        .pre_escuta
+        .lock()
+        .map_err(|e| format!("Pré-escuta bloqueada: {e}"))?;
+    cue.parar();
+    Ok(cue.estado())
+}
+
+/// Estado actual da pré-escuta (para a UI, a ~1 Hz). Leitura — não
+/// precisa de sessão: a UI mostra "nada a tocar" sem operador.
+#[tauri::command]
+fn estado_pre_escuta(estado: State<EstadoApp>) -> Result<EstadoPreEscuta, String> {
+    estado_pre_escuta_interno(&estado)
+}
+
+fn estado_pre_escuta_interno(estado: &EstadoApp) -> Result<EstadoPreEscuta, String> {
+    let cue = estado
+        .pre_escuta
+        .lock()
+        .map_err(|e| format!("Pré-escuta bloqueada: {e}"))?;
+    Ok(cue.estado())
+}
+
+/// Dispositivo de saída do ar neste momento (`None` = áudio
+/// desligado). A UI usa-o para o aviso "mesmo dispositivo do ar".
+#[tauri::command]
+fn motor_dispositivo_ar(estado: State<EstadoApp>) -> Result<Option<String>, String> {
+    motor_dispositivo_ar_interno(&estado)
+}
+
+fn motor_dispositivo_ar_interno(estado: &EstadoApp) -> Result<Option<String>, String> {
+    let audio = estado
+        .audio
+        .lock()
+        .map_err(|e| format!("Áudio bloqueado: {e}"))?;
+    Ok(audio.dispositivo.clone())
+}
+
+/// Define o dispositivo de pré-escuta (nome do cpal, ou `null` para
+/// limpar) e guarda-o em `playit-pre-escuta.json` — sobrevive ao
+/// reinício. Escolher onde ouvir é parte da pré-escuta (nº 19):
+/// quem pode pré-escutar pode escolher o dispositivo.
+#[tauri::command]
+fn definir_dispositivo_pre_escuta(
+    app: tauri::AppHandle,
+    estado: State<EstadoApp>,
+    dispositivo: Option<String>,
+) -> Result<Option<String>, String> {
+    definir_dispositivo_pre_escuta_interno(&app, &estado, dispositivo)
+}
+
+fn definir_dispositivo_pre_escuta_interno(
+    app: &tauri::AppHandle,
+    estado: &EstadoApp,
+    dispositivo: Option<String>,
+) -> Result<Option<String>, String> {
+    exigir_permissao(
+        estado,
+        Permissao::PreEscuta,
+        "escolher o dispositivo de pré-escuta",
+    )?;
+    // Guardar primeiro: se a escrita falhar, a escolha em memória
+    // fica como estava (não se promete o que não ficou guardado).
+    guardar_config_pre_escuta(
+        app,
+        &ConfigPreEscuta {
+            dispositivo: dispositivo.clone(),
+        },
+    )?;
+    let mut cue = estado
+        .pre_escuta
+        .lock()
+        .map_err(|e| format!("Pré-escuta bloqueada: {e}"))?;
+    cue.definir_dispositivo(dispositivo.clone());
+    Ok(dispositivo)
+}
+
 /// Liga/desliga a gravação do mix bus (PCM que sai do motor).
 /// `corte_ms`: intervalo de corte em ms (ex.: 900000 = 15 min).
 #[tauri::command]
@@ -2348,7 +3497,11 @@ fn motor_erro_gravacao(estado: State<EstadoApp>) -> Result<Option<String>, Strin
 fn motor_limpar_erro_gravacao(estado: State<EstadoApp>) -> Result<(), String> {
     // B1: dispensar o erro da gravação é uma acção sobre a gravação —
     // exige ControlarGravacao (nº 26), como gravar o mix.
-    exigir_permissao(&estado, Permissao::ControlarGravacao, "limpar o erro da gravação")?;
+    exigir_permissao(
+        &estado,
+        Permissao::ControlarGravacao,
+        "limpar o erro da gravação",
+    )?;
     let audio = estado
         .audio
         .lock()
@@ -2470,8 +3623,22 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(EstadoApp::novo())
+        .setup(|app| {
+            // P0-6: a pré-escuta arranca com o dispositivo guardado
+            // (`playit-pre-escuta.json`); sem ficheiro, fica por
+            // configurar e a UI avisa.
+            let config = ler_config_pre_escuta(app.handle());
+            if let Some(dispositivo) = config.dispositivo {
+                let estado = app.state::<EstadoApp>();
+                if let Ok(mut cue) = estado.pre_escuta.lock() {
+                    cue.definir_dispositivo(Some(dispositivo));
+                };
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             motor_carregar_mapa,
+            motor_carregar_mapa_do_dia_sistema,
             motor_carregar_grade,
             motor_verificar_agendador,
             iniciar_sessao_operador,
@@ -2499,26 +3666,41 @@ pub fn run() {
             motor_pular,
             motor_limpar_fila,
             motor_adicionar_manual,
+            motor_inserir_pausa,
+            motor_inserir_pausa_em,
+            motor_inserir_item_em,
             motor_botoneria,
+            motor_botoneria_em,
             motor_mover_fila,
+            motor_remover_da_fila,
             motor_definir_volume_atual,
             motor_definir_volume_fila,
             motor_definir_repetir_atual,
             motor_definir_repetir_fila,
             motor_disparar_pasta,
+            motor_disparar_pasta_em,
             listar_pastas,
             guardar_pastas,
             listar_ficheiros_registados,
+            listar_ficheiros_pasta,
             guardar_registo_ficheiro,
             remover_registo_ficheiro,
             importar_sidecars,
             verificar_entrada,
+            registrar::escolher_ficheiro_registar,
+            registrar::proximo_codigo_registar,
+            registrar::registar_ficheiro_dialogo,
             listar_icones,
             ler_config_layout,
             guardar_config_layout,
             motor_iniciar_audio,
             motor_parar_audio,
             motor_dispositivos,
+            motor_dispositivo_ar,
+            pre_escutar,
+            parar_pre_escuta,
+            estado_pre_escuta,
+            definir_dispositivo_pre_escuta,
             motor_gravar_mix,
             motor_erro_gravacao,
             motor_limpar_erro_gravacao,
@@ -2554,6 +3736,21 @@ mod tests {
             *estado.sessao.lock().unwrap() = Some(sessao);
         }
         estado
+    }
+
+    /// Relógio fixo para testes (a hora não depende da hora real).
+    struct RelogioFixo {
+        iso: String,
+    }
+
+    impl Clock for RelogioFixo {
+        fn monotonic_millis(&self) -> u64 {
+            0
+        }
+
+        fn wall_clock_iso8601(&self) -> String {
+            self.iso.clone()
+        }
     }
 
     #[test]
@@ -2652,11 +3849,17 @@ mod tests {
         let sem_sessao = estado_com_sessao(None);
         let erro = criar_operador_com_banco(&sem_sessao, &banco, "x", "senha1", "operador")
             .expect_err("sem sessão devia recusar");
-        assert!(erro.contains("iniciar sessão"), "o erro devia pedir login: {erro}");
+        assert!(
+            erro.contains("iniciar sessão"),
+            "o erro devia pedir login: {erro}"
+        );
         let operador = estado_com_sessao(Some(NivelOperador::Operador));
         let erro = criar_operador_com_banco(&operador, &banco, "x", "senha1", "operador")
             .expect_err("um Operador não devia criar operadores");
-        assert!(erro.contains("permissão"), "o erro devia falar de permissão: {erro}");
+        assert!(
+            erro.contains("permissão"),
+            "o erro devia falar de permissão: {erro}"
+        );
         // Nada foi criado.
         assert_eq!(banco.listar_operadores().unwrap().len(), 1);
     }
@@ -2806,10 +4009,21 @@ mod tests {
         // A troca limpa o sinalizador na sessão do backend (M1):
         // sem isto, o operador ficava bloqueado até ao próximo login.
         let banco = BancoOperadores::abrir_em_memoria().expect("banco em memória");
-        criar_operador_com_banco(&estado_com_sessao(Some(NivelOperador::Admin)), &banco, "locutor", "senha1", "operador")
-            .expect("criar o operador");
-        repor_senha_com_banco(&estado_com_sessao(Some(NivelOperador::Admin)), &banco, "locutor", "temp99")
-            .expect("repor a senha");
+        criar_operador_com_banco(
+            &estado_com_sessao(Some(NivelOperador::Admin)),
+            &banco,
+            "locutor",
+            "senha1",
+            "operador",
+        )
+        .expect("criar o operador");
+        repor_senha_com_banco(
+            &estado_com_sessao(Some(NivelOperador::Admin)),
+            &banco,
+            "locutor",
+            "temp99",
+        )
+        .expect("repor a senha");
         let estado_locutor = EstadoApp::novo();
         iniciar_sessao_com_banco(&estado_locutor, &banco, "locutor", "temp99")
             .expect("login com a senha temporária");
@@ -2817,10 +4031,23 @@ mod tests {
             exigir_permissao(&estado_locutor, Permissao::AvancarAudio, "tocar").is_err(),
             "antes da troca, tudo bloqueado"
         );
-        alterar_senha_operador_com_banco(&estado_locutor, &banco, "locutor", "temp99", "definitiva")
-            .expect("a troca da própria senha");
+        alterar_senha_operador_com_banco(
+            &estado_locutor,
+            &banco,
+            "locutor",
+            "temp99",
+            "definitiva",
+        )
+        .expect("a troca da própria senha");
         assert!(
-            !estado_locutor.sessao.lock().unwrap().as_ref().unwrap().operador.trocar_senha,
+            !estado_locutor
+                .sessao
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .operador
+                .trocar_senha,
             "a sessão reconstruída já não tem trocar_senha"
         );
         assert!(
@@ -2852,8 +4079,7 @@ mod tests {
     #[test]
     fn log_diario_sobrevive_a_reinicio_sem_duplicar() {
         use radio_core::QueueOrigin;
-        let base = std::env::temp_dir()
-            .join(format!("playit-log-diario-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("playit-log-diario-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).expect("criar pasta de teste");
         let caminho = base.join("Logs").join("log-2026-12-08.csv");
@@ -2881,7 +4107,10 @@ mod tests {
         assert!(texto.contains("0001-negativa"));
         // Segundo flush sem entradas novas: nada muda.
         descarregar_log_diario(&estado);
-        assert_eq!(std::fs::read_to_string(&caminho).unwrap().lines().count(), 3);
+        assert_eq!(
+            std::fs::read_to_string(&caminho).unwrap().lines().count(),
+            3
+        );
         // Reinício REAL a meio do dia (A3, 3ª bateria): motor recriado
         // — `EstadoApp::novo()`, log em memória VAZIO e contador a
         // zero — com o CSV pré-existente no disco. O teste antigo só
@@ -2918,11 +4147,16 @@ mod tests {
 
     // ── NF-A2 (3ª bateria): o mapa do dia semeia/guarda a sequência ─
     #[test]
-    fn carregar_mapa_continua_a_grade_sequencial_entre_cargas() {
+    fn carregar_mapa_substitui_a_fila_e_continua_a_grade_sequencial() {
         // Base real em disco: 4 músicas (cópias do WAV de teste, 2 s)
-        // e uma grade sequencial de 10 min (10 itens por carga).
-        let base = std::env::temp_dir()
-            .join(format!("playit-mapa-sequencial-{}", std::process::id()));
+        // e uma grade sequencial de 10 min. O relógio é fixo às 06:05
+        // do dia corrente: o bloco 06:00–06:10 está sempre "agora",
+        // por isso o teste não depende da hora a que corre (antes,
+        // passado das 06:10, o bloco já tinha terminado e a fila
+        // ficava vazia). Com o relógio às 06:05, cada carga enche
+        // 5 itens (um por minuto, 06:05–06:10).
+        let base =
+            std::env::temp_dir().join(format!("playit-mapa-sequencial-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let musicas = base.join("Musicas");
         std::fs::create_dir_all(&musicas).expect("criar Musicas");
@@ -2949,17 +4183,21 @@ mod tests {
         let base_txt = base.to_string_lossy().into_owned();
         let mapa_txt = caminho_mapa.to_string_lossy().into_owned();
 
-        let estado = EstadoApp::novo();
+        let hoje = agendador::data_corrente_emissora();
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T06:05:00-03:00"),
+        }));
+        // H18: carregar o mapa precisa sempre de sessão — o teste
+        // abre uma sessão de Operador (o bypass `automatico` morreu).
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
         // 1ª carga (resolver novo, semeado do ficheiro — vazio):
         // começa no primeiro ficheiro.
-        let (motor1, _) = motor_carregar_mapa_interno(
-            &estado,
-            None,
-            mapa_txt.clone(),
-            base_txt.clone(),
-            Some(true),
-        )
-        .expect("1ª carga do mapa");
+        let (motor1, _) =
+            motor_carregar_mapa_interno(&estado, None, mapa_txt.clone(), base_txt.clone())
+                .expect("1ª carga do mapa");
         let _ = motor1;
         let titulos1: Vec<String> = estado
             .motor
@@ -2979,15 +4217,10 @@ mod tests {
             "guardar_sequencial devia escrever o ficheiro"
         );
         // 2ª carga (resolver NOVO, como no arranque/virar do dia):
-        // continua de onde a 1ª parou, não recomeça.
-        let _ = motor_carregar_mapa_interno(
-            &estado,
-            None,
-            mapa_txt,
-            base_txt,
-            Some(true),
-        )
-        .expect("2ª carga do mapa");
+        // continua de onde a 1ª parou, não recomeça — mas SUBSTITUI
+        // a fila (H16): a 2ª carga não acrescenta itens à 1ª.
+        let _ = motor_carregar_mapa_interno(&estado, None, mapa_txt, base_txt)
+            .expect("2ª carga do mapa");
         let titulos: Vec<String> = estado
             .motor
             .lock()
@@ -2997,13 +4230,1790 @@ mod tests {
             .iter()
             .map(|i| i.titulo.clone())
             .collect();
-        assert!(titulos.len() > n1, "a 2ª carga acrescenta itens");
+        assert_eq!(
+            titulos.len(),
+            n1,
+            "a 2ª carga substitui a fila (H16), não acrescenta itens"
+        );
         let ciclo = ["a", "b", "c", "d"];
         let esperado = ciclo[n1 % 4];
         assert_eq!(
-            titulos[n1], esperado,
+            titulos[0], esperado,
             "a 2ª carga continua (índice {n1} % 4), não recomeça"
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// H16: recarregar um mapa SUBSTITUI a fila — os itens manuais
+    /// (e os do mapa anterior) saem; só ficam os do mapa novo.
+    #[test]
+    fn recarregar_mapa_substitui_a_fila() {
+        let base =
+            std::env::temp_dir().join(format!("playit-mapa-substitui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let musicas = base.join("Musicas");
+        std::fs::create_dir_all(&musicas).expect("criar Musicas");
+        let origem = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        std::fs::copy(&origem, musicas.join("a.wav")).expect("copiar música de teste");
+        let grades = base.join("Grades");
+        std::fs::create_dir_all(&grades).expect("criar Grades");
+        std::fs::write(
+            grades.join("grade.txt"),
+            "BLOCO 06:00-06:10 | PASTA=Musicas | REGRA=sequencial\n",
+        )
+        .expect("escrever grade");
+        let mapas = base.join("Mapas");
+        std::fs::create_dir_all(&mapas).expect("criar Mapas");
+        let caminho_mapa = mapas.join("mapa.txt");
+        std::fs::write(&caminho_mapa, "06:00 VH\n").expect("escrever mapa");
+        let base_txt = base.to_string_lossy().into_owned();
+        let mapa_txt = caminho_mapa.to_string_lossy().into_owned();
+
+        let hoje = agendador::data_corrente_emissora();
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T06:05:00-03:00"),
+        }));
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        motor_carregar_mapa_interno(&estado, None, mapa_txt.clone(), base_txt.clone())
+            .expect("1ª carga do mapa");
+        motor_inserir_item_em_interno(
+            &estado,
+            99,
+            "musica",
+            "Música manual",
+            None,
+            Some(100.0),
+            Some(false),
+        )
+        .expect("inserir item manual");
+        let titulos_antes: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert!(
+            titulos_antes.contains(&"Música manual".to_string()),
+            "o item manual devia estar na fila antes da 2ª carga"
+        );
+        // 2ª carga do mesmo mapa: a fila é substituída, não somada.
+        motor_carregar_mapa_interno(&estado, None, mapa_txt, base_txt).expect("2ª carga do mapa");
+        let titulos_depois: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert!(
+            !titulos_depois.contains(&"Música manual".to_string()),
+            "recarregar substitui a fila — o item manual saiu: {titulos_depois:?}"
+        );
+        assert!(
+            !titulos_depois.is_empty(),
+            "a fila tem os itens do mapa novo"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// H18: sem sessão, carregar mapa/grade e preparar a base
+    /// recusam-se — não há bypass por booleano do cliente (o
+    /// parâmetro `automatico` morreu: o portão é sempre verificado
+    /// no backend).
+    #[test]
+    fn sem_sessao_nao_carrega_mapa_nem_grade_nem_base() {
+        let estado = estado_com_sessao(None);
+        let erro = motor_carregar_mapa_interno(&estado, None, "mapa.txt".into(), "base".into())
+            .expect_err("sem sessão devia recusar o mapa");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+        let erro = motor_carregar_grade_interno(&estado, "grade.txt".into(), "base".into())
+            .expect_err("sem sessão devia recusar a grade");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+        let erro = preparar_base_com_portao(&estado, "base".into())
+            .expect_err("sem sessão devia recusar a base");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+    }
+
+    /// H18: um Visitante (só leitura) também não carrega mapa.
+    #[test]
+    fn visitante_nao_carrega_mapa() {
+        let estado = estado_com_sessao(Some(NivelOperador::Visitante));
+        let erro = motor_carregar_mapa_interno(&estado, None, "mapa.txt".into(), "base".into())
+            .expect_err("visitante devia ser recusado");
+        assert!(erro.contains("não tem permissão"), "{erro}");
+    }
+
+    /// H18: com sessão de Operador, preparar a base funciona.
+    #[test]
+    fn operador_prepara_a_base() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let base =
+            std::env::temp_dir().join(format!("playit-base-operador-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("criar base");
+        let prep = preparar_base_com_portao(&estado, base.to_string_lossy().into_owned())
+            .expect("operador devia preparar a base");
+        assert!(prep.emergencia_vazia, "sem pasta Emergência, está vazia");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// H20: listar_operadores só com sessão Admin — sem sessão ou
+    /// com Operador, recusa-se (a lista expõe quem tem senha
+    /// temporária: oráculo de "a senha inicial ainda funciona").
+    #[test]
+    fn listar_operadores_so_admin() {
+        let banco = BancoOperadores::abrir_em_memoria().expect("banco em memória");
+        let estado = estado_com_sessao(None);
+        let erro = listar_operadores_interno(&estado, &banco)
+            .expect_err("sem sessão devia recusar a lista");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let erro =
+            listar_operadores_interno(&estado, &banco).expect_err("operador devia ser recusado");
+        assert!(erro.contains("não tem permissão"), "{erro}");
+        let estado = estado_com_sessao(Some(NivelOperador::Admin));
+        let lista = listar_operadores_interno(&estado, &banco).expect("admin devia listar");
+        assert!(!lista.is_empty(), "o banco tem o admin inicial");
+        assert!(
+            lista.iter().all(|o| o.hash_senha.is_empty()),
+            "o hash da senha nunca sai do backend"
+        );
+    }
+
+    /// C8 + O3-N9: sem sessão, a verificação da Entrada NÃO importa
+    /// sidecars — o registo central não é envenenado pela LAN sem
+    /// autenticação — mas também NÃO falha: executa só a
+    /// re-resolução de marcadores a partir do `registos.json`
+    /// relido. Sem marcadores nem registo, devolve 0 sem tocar no
+    /// disco (nem cria `registos.json`).
+    #[test]
+    fn verificar_entrada_sem_sessao_nao_importa_sidecars() {
+        let base =
+            std::env::temp_dir().join(format!("playit-entrada-sem-sessao-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let entrada = base.join("Entrada");
+        std::fs::create_dir_all(&entrada).expect("criar Entrada");
+        let origem = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        let fantasma = entrada.join("0099 - Fantasma.wav");
+        std::fs::copy(&origem, &fantasma).expect("copiar áudio de teste");
+        let registo = FicheiroRegistado::novo(
+            &fantasma.to_string_lossy(),
+            radio_core::TipoFicheiro::Comercial,
+            Some("99"),
+            None,
+            None,
+            None,
+            agora_epoch(),
+            None,
+            None,
+        )
+        .expect("registo do fantasma");
+        escrever_sidecar(&registo).expect("escrever sidecar do fantasma");
+        let base_txt = base.to_string_lossy().into_owned();
+        let estado = estado_com_sessao(None);
+        let devolvido = verificar_entrada_interno(&estado, base_txt)
+            .expect("sem sessão, a verificação devia correr o caminho de sistema");
+        assert_eq!(devolvido, 0, "nada foi indexado na Entrada sem sessão");
+        assert!(
+            !base.join(NOME_FICHEIRO_REGISTO).exists(),
+            "a via de sistema nunca escreve registos.json"
+        );
+        assert!(
+            estado
+                .registro_ficheiros
+                .lock()
+                .unwrap()
+                .ficheiros
+                .iter()
+                .all(|f| f.codigo.as_deref() != Some("99")),
+            "o sidecar da Entrada não devia ter sido importado sem sessão"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O3-R4-1 (4.ª ronda, regressão da correcção O3-N9): a sonda
+    /// SEM sessão NÃO pode consumir o mtime da `Entrada/` — senão
+    /// o sidecar largado durante a noite nunca é importado depois
+    /// do login: o tique com sessão vê `atuais == ultima` e sai
+    /// com `Ok(0)`. Sem a correcção, o segundo
+    /// `verificar_entrada_interno` devolve 0 e o 99 nunca entra no
+    /// registo.
+    #[test]
+    fn verificar_entrada_sem_sessao_nao_consume_entrada_login_importa() {
+        let base = std::env::temp_dir().join(format!("playit-entrada-r4-1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let entrada = base.join("Entrada");
+        std::fs::create_dir_all(&entrada).expect("criar Entrada");
+        let origem = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        let fantasma = entrada.join("0099 - Fantasma.wav");
+        std::fs::copy(&origem, &fantasma).expect("copiar áudio de teste");
+        let registo = FicheiroRegistado::novo(
+            &fantasma.to_string_lossy(),
+            radio_core::TipoFicheiro::Comercial,
+            Some("99"),
+            None,
+            None,
+            None,
+            agora_epoch(),
+            None,
+            None,
+        )
+        .expect("registo do fantasma");
+        escrever_sidecar(&registo).expect("escrever sidecar do fantasma");
+        let base_txt = base.to_string_lossy().into_owned();
+        let estado = estado_com_sessao(None);
+        // A sonda sem sessão corre o caminho de sistema: 0, sem
+        // importar e sem criar `registos.json`.
+        let devolvido = verificar_entrada_interno(&estado, base_txt.clone())
+            .expect("sem sessão, a verificação devia correr o caminho de sistema");
+        assert_eq!(devolvido, 0, "nada foi indexado na Entrada sem sessão");
+        assert!(
+            !base.join(NOME_FICHEIRO_REGISTO).exists(),
+            "a via de sistema nunca escreve registos.json"
+        );
+        // Login como Operador: a sonda seguinte tem de importar o
+        // sidecar que chegou durante a noite.
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        let importados = verificar_entrada_interno(&estado, base_txt)
+            .expect("com sessão, a verificação devia importar");
+        assert!(
+            importados >= 1,
+            "o sidecar largado sem sessão devia ser importado depois do login (importados: {importados})"
+        );
+        assert!(
+            estado
+                .registro_ficheiros
+                .lock()
+                .unwrap()
+                .ficheiros
+                .iter()
+                .any(|f| f.codigo.as_deref() == Some("99")),
+            "o 99 devia estar no registo depois do login"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// C8: um sidecar forjado (SHA-256 e duração inventados) é
+    /// importado com os valores REAIS do ficheiro, não os do sidecar.
+    #[test]
+    fn verificar_entrada_recalcula_hash_e_duracao_do_ficheiro_real() {
+        let base =
+            std::env::temp_dir().join(format!("playit-entrada-forjado-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let entrada = base.join("Entrada");
+        std::fs::create_dir_all(&entrada).expect("criar Entrada");
+        let origem = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        let spot = entrada.join("spot.wav");
+        std::fs::copy(&origem, &spot).expect("copiar áudio de teste");
+        // Sidecar forjado: hash e duração inventados, código válido.
+        std::fs::write(
+            entrada.join("spot.wav.registro.json"),
+            "{\"ficheiro\": \"spot.wav\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\", \"md5\": \"00000000000000000000000000000000\", \"duracao_ms\": 999999, \"registado_em\": \"2026-12-09T06:00:00-03:00\", \"codigo\": \"55\", \"tipo\": \"comercial\", \"valido_de\": null, \"valido_ate\": null}",
+        )
+        .expect("escrever sidecar forjado");
+        let base_txt = base.to_string_lossy().into_owned();
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let importados =
+            verificar_entrada_interno(&estado, base_txt).expect("operador devia verificar");
+        assert_eq!(
+            importados, 1,
+            "o sidecar devia ser importado (e verificado)"
+        );
+        let registro = RegistroFicheiros::carregar_de_ficheiro(base.join("registos.json"))
+            .expect("ler registos.json");
+        assert_eq!(registro.ficheiros.len(), 1);
+        let ficheiro = &registro.ficheiros[0];
+        let (sha_real, md5_real) =
+            radio_core::track::hash_file(&spot).expect("hash do ficheiro real");
+        assert_eq!(
+            ficheiro.sha256.as_deref(),
+            Some(sha_real.as_str()),
+            "o SHA-256 guardado é o do ficheiro real, não o forjado"
+        );
+        assert_eq!(
+            ficheiro.md5.as_deref(),
+            Some(md5_real.as_str()),
+            "o MD5 guardado é o do ficheiro real"
+        );
+        assert_ne!(
+            ficheiro.duracao_ms,
+            Some(999_999),
+            "a duração forjada não foi aceite"
+        );
+        assert!(
+            ficheiro
+                .duracao_ms
+                .is_some_and(|d| (1500..=2500).contains(&d)),
+            "a duração guardada é a real (~2 s): {:?}",
+            ficheiro.duracao_ms
+        );
+        assert_eq!(
+            ficheiro.codigo.as_deref(),
+            Some("55"),
+            "o código do sidecar mantém-se"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// C8: sidecar sem ficheiro real (em falta) é ignorado — nada
+    /// se importa nem se escreve no registo central.
+    #[test]
+    fn verificar_entrada_ignora_sidecar_sem_ficheiro() {
+        let base =
+            std::env::temp_dir().join(format!("playit-entrada-fantasma-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let entrada = base.join("Entrada");
+        std::fs::create_dir_all(&entrada).expect("criar Entrada");
+        std::fs::write(
+            entrada.join("fantasma.wav.registro.json"),
+            "{\"ficheiro\": \"fantasma.wav\", \"sha256\": \"0000000000000000000000000000000000000000000000000000000000000000\", \"md5\": null, \"duracao_ms\": 30000, \"registado_em\": \"2026-12-09T06:00:00-03:00\", \"codigo\": \"56\", \"tipo\": \"comercial\", \"valido_de\": null, \"valido_ate\": null}",
+        )
+        .expect("escrever sidecar fantasma");
+        let base_txt = base.to_string_lossy().into_owned();
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let importados =
+            verificar_entrada_interno(&estado, base_txt).expect("operador devia verificar");
+        assert_eq!(importados, 0, "sidecar sem ficheiro não se importa");
+        assert!(
+            !base.join("registos.json").exists(),
+            "nada foi escrito no registo central"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ─── Inserção na fila por posição (itens 2 e 3 do feedback v0.1.0) ───
+
+    /// Tipos da fila (`proximo` + `fila`), na ordem do motor.
+    fn tipos_da_fila(estado: &EstadoApp) -> Vec<String> {
+        let motor = estado.motor.lock().unwrap().estado();
+        let mut tipos: Vec<String> = Vec::new();
+        if let Some(p) = &motor.proximo {
+            tipos.push(p.tipo.clone());
+        }
+        tipos.extend(motor.fila.iter().map(|i| i.tipo.clone()));
+        tipos
+    }
+
+    /// H4: com um item de hora futura à frente e o próximo
+    /// pré-carregado, os comandos da fila usam os índices da UI —
+    /// remover o índice 1 remove o "C devido", não o pré-carregado
+    /// B (o índice cru 1). O relógio fica às 06:00; o item das
+    /// 07:00 ainda não está devido.
+    #[test]
+    fn h4_comandos_da_fila_usam_indices_da_ui() {
+        let hoje = agendador::data_corrente_emissora();
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T06:00:00-03:00"),
+        }));
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        // Áudio real para o B (o pré-carregado decodifica-se a sério).
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio");
+        {
+            let mut motor = estado.motor.lock().unwrap();
+            let mut futuro = ItemResolvido::manual(
+                QueueItemKind::Musica,
+                "Futuro 07:00".to_string(),
+                Some(PathBuf::from("/radio/Musicas/futuro.mp3")),
+                QueueOrigin::Manual,
+                1.0,
+                false,
+            );
+            futuro.inicio_previsto_min = Some(420); // 07:00
+            futuro.hora_fixa = true;
+            motor.inserir_item_em(0, futuro);
+            motor.adicionar_manual(
+                QueueItemKind::Musica,
+                "B devido".to_string(),
+                Some(fixtures.join("musica-teste.wav")),
+                QueueOrigin::Manual,
+            );
+            motor.adicionar_manual(
+                QueueItemKind::Musica,
+                "C devido".to_string(),
+                Some(fixtures.join("vinheta-teste.wav")),
+                QueueOrigin::Manual,
+            );
+            motor.precarregar_proximo();
+        }
+        let antes = estado.motor.lock().unwrap().estado();
+        assert_eq!(
+            antes.proximo.as_ref().map(|p| p.titulo.as_str()),
+            Some("B devido"),
+            "o B é o próximo pré-carregado"
+        );
+        assert_eq!(
+            antes
+                .fila
+                .iter()
+                .map(|i| i.titulo.as_str())
+                .collect::<Vec<_>>(),
+            ["Futuro 07:00", "C devido"],
+            "a lista da UI exclui o pré-carregado"
+        );
+        // Remover o índice 1 da UI (o C) pelo comando.
+        let depois = motor_remover_da_fila_interno(&estado, 1).expect("remover o índice 1 da UI");
+        assert_eq!(
+            depois
+                .fila
+                .iter()
+                .map(|i| i.titulo.as_str())
+                .collect::<Vec<_>>(),
+            ["Futuro 07:00"],
+            "o C saiu; o B (pré-carregado) ficou"
+        );
+        assert_eq!(
+            depois.proximo.as_ref().map(|p| p.titulo.as_str()),
+            Some("B devido")
+        );
+    }
+
+    #[test]
+    fn inserir_pausa_no_fim_e_em_posicao() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        // Um item manual primeiro, para a pausa ter onde se inserir.
+        motor_inserir_item_em_interno(
+            &estado,
+            0,
+            "musica",
+            "Música A",
+            None,
+            Some(100.0),
+            Some(false),
+        )
+        .expect("inserir item manual");
+        // Pausa no fim.
+        let fim = motor_inserir_pausa_interno(&estado).expect("inserir pausa no fim");
+        assert_eq!(fim.fila.len(), 2, "fila com música + pausa");
+        assert_eq!(fim.fila[1].tipo, "pausa");
+        assert_eq!(fim.fila[1].titulo, "Pausa manual");
+        // Pausa na posição 0 (a seguir ao item atual).
+        let inicio =
+            motor_inserir_pausa_em_interno(&estado, 0).expect("inserir pausa na posição 0");
+        let tipos = tipos_da_fila(&estado);
+        assert_eq!(tipos, ["pausa", "musica", "pausa"]);
+        assert_eq!(inicio.fila.len(), 3);
+        // Índice além do fim = no fim (não rebenta).
+        motor_inserir_pausa_em_interno(&estado, 99).expect("índice além do fim");
+        assert_eq!(tipos_da_fila(&estado).len(), 4);
+    }
+
+    #[test]
+    fn inserir_item_em_recusa_tipo_desconhecido() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let erro = motor_inserir_item_em_interno(&estado, 0, "banana", "X", None, None, None)
+            .expect_err("tipo desconhecido devia recusar");
+        assert!(erro.contains("desconhecido"), "{erro}");
+        assert!(tipos_da_fila(&estado).is_empty(), "nada foi inserido");
+    }
+
+    #[test]
+    fn sem_sessao_nao_insere_pausa_nem_item() {
+        let estado = estado_com_sessao(None);
+        let erro =
+            motor_inserir_pausa_interno(&estado).expect_err("sem sessão devia recusar a pausa");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+        let erro = motor_inserir_pausa_em_interno(&estado, 0)
+            .expect_err("sem sessão devia recusar a pausa em posição");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+        let erro = motor_inserir_item_em_interno(&estado, 0, "musica", "X", None, None, None)
+            .expect_err("sem sessão devia recusar o item");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+    }
+
+    // ─── Remover da fila (P0-4) ─────────────────────────────────────
+
+    #[test]
+    fn sem_sessao_nao_remove_da_fila() {
+        let estado = estado_com_sessao(None);
+        let erro = motor_remover_da_fila_interno(&estado, 0)
+            .expect_err("sem sessão devia recusar a remoção");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+    }
+
+    #[test]
+    fn remover_da_fila_por_indice() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        for titulo in ["Música A", "Música B", "Música C"] {
+            motor_inserir_item_em_interno(
+                &estado,
+                99,
+                "musica",
+                titulo,
+                None,
+                Some(100.0),
+                Some(false),
+            )
+            .expect("inserir item manual");
+        }
+        // O índice é o da UI (0 = próximo a ir ao ar).
+        let depois = motor_remover_da_fila_interno(&estado, 1).expect("remover o item 1");
+        assert_eq!(depois.fila.len(), 2, "ficam dois itens na fila");
+        let titulos: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert_eq!(titulos, ["Música A", "Música C"]);
+    }
+
+    #[test]
+    fn remover_da_fila_indice_invalido_recusa() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        motor_inserir_item_em_interno(&estado, 0, "musica", "Música A", None, None, None)
+            .expect("inserir item manual");
+        let erro =
+            motor_remover_da_fila_interno(&estado, 5).expect_err("índice inválido devia recusar");
+        assert!(
+            erro.contains("Não foi possível remover"),
+            "o erro devia explicar a recusa: {erro}"
+        );
+        assert_eq!(
+            estado.motor.lock().unwrap().estado().fila.len(),
+            1,
+            "nada foi removido"
+        );
+    }
+
+    // ─── Fusão OPEC ao carregar (C7) ───────────────────────────────
+
+    #[test]
+    fn ler_mapa_para_carregar_funde_comercial_no_principal() {
+        let dir = std::env::temp_dir().join(format!("playit-c7-fusao-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("criar dir");
+        std::fs::write(dir.join("2026-12-08.txt"), "06:00 VH\n").expect("principal");
+        std::fs::write(dir.join("comercial-2026-12-08.txt"), "06:05 55\n").expect("comercial");
+
+        // Comercial órfão com principal: funde e devolve o principal.
+        let (caminho, texto, fundido) =
+            ler_mapa_para_carregar(&dir.join("comercial-2026-12-08.txt").to_string_lossy())
+                .expect("ler comercial com principal");
+        assert!(fundido, "devia ter fundido no principal");
+        assert_eq!(caminho, dir.join("2026-12-08.txt"));
+        assert!(texto.contains("06:00 VH"), "o principal fica: {texto}");
+        assert!(texto.contains("06:05 55"), "o comercial entra: {texto}");
+
+        // Comercial sozinho (último recurso): vai como está.
+        let _ = std::fs::remove_file(dir.join("2026-12-08.txt"));
+        let (caminho, texto, fundido) =
+            ler_mapa_para_carregar(&dir.join("comercial-2026-12-08.txt").to_string_lossy())
+                .expect("ler comercial sozinho");
+        assert!(!fundido, "sem principal não há fusão");
+        assert_eq!(caminho, dir.join("comercial-2026-12-08.txt"));
+        assert_eq!(texto, "06:05 55\n");
+
+        // Principal directo: TAMBÉM funde o comercial órfão ao lado
+        // (O2-N3, 2.ª ronda) — o comportamento antigo ("o principal
+        // não funde") era o defeito: os comerciais sumiam do ar.
+        std::fs::write(dir.join("2026-12-08.txt"), "06:00 VH\n").expect("principal de novo");
+        let (caminho, texto, fundido) =
+            ler_mapa_para_carregar(&dir.join("2026-12-08.txt").to_string_lossy())
+                .expect("ler principal");
+        assert!(fundido, "o principal directo devia fundir o órfão ao lado");
+        assert_eq!(caminho, dir.join("2026-12-08.txt"));
+        assert!(texto.contains("06:00 VH"), "o principal fica: {texto}");
+        assert!(texto.contains("06:05 55"), "o comercial entra: {texto}");
+
+        // Comercial com data inválida no nome: lê-se como antes.
+        std::fs::write(dir.join("comercial-foo.txt"), "06:05 55\n").expect("comercial inválido");
+        let (_, texto, fundido) =
+            ler_mapa_para_carregar(&dir.join("comercial-foo.txt").to_string_lossy())
+                .expect("ler comercial inválido");
+        assert!(!fundido, "sem data válida não há fusão");
+        assert_eq!(texto, "06:05 55\n");
+
+        // Ficheiro inexistente: erro, não pânico.
+        assert!(
+            ler_mapa_para_carregar(&dir.join("nao-existe.txt").to_string_lossy()).is_err(),
+            "ficheiro em falta devia recusar"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn carregar_comercial_funde_no_principal_e_vai_ao_ar() {
+        // Base real: vinheta + spot resolúveis, sem grade — a fila
+        // vem só do mapa. O relógio fica às 05:55 do dia corrente,
+        // antes dos dois itens (06:00 e 06:05), para nenhum ser
+        // saltado por hora passada.
+        let base = std::env::temp_dir().join(format!("playit-c7-motor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio");
+        let vinhetas = base.join("Vinhetas");
+        std::fs::create_dir_all(&vinhetas).expect("criar Vinhetas");
+        std::fs::copy(fixtures.join("musica-teste.wav"), vinhetas.join("v.wav"))
+            .expect("copiar vinheta");
+        let comerciais = base.join("Comerciais");
+        std::fs::create_dir_all(&comerciais).expect("criar Comerciais");
+        std::fs::copy(
+            fixtures.join("spot-0055-teste.wav"),
+            comerciais.join("0055 - Cliente.wav"),
+        )
+        .expect("copiar spot");
+        let mapas = base.join("Mapas");
+        std::fs::create_dir_all(&mapas).expect("criar Mapas");
+        let hoje = agendador::data_corrente_emissora();
+        std::fs::write(mapas.join(format!("{hoje}.txt")), "06:00 VH\n").expect("principal");
+        std::fs::write(mapas.join(format!("comercial-{hoje}.txt")), "06:05 55\n")
+            .expect("comercial");
+        let base_txt = base.to_string_lossy().into_owned();
+
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+
+        // Carregar o COMERCIAL: o mapa do dia NÃO fica só com os
+        // comerciais — funde no principal e os dois vão ao ar.
+        let comercial_txt = mapas
+            .join(format!("comercial-{hoje}.txt"))
+            .to_string_lossy()
+            .into_owned();
+        let (_, avisos) =
+            motor_carregar_mapa_interno(&estado, None, comercial_txt, base_txt.clone())
+                .expect("carregar comercial");
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("fundidos no mapa principal")),
+            "a fusão devia ser avisada: {avisos:?}"
+        );
+        let titulos: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert!(
+            titulos.contains(&"v".to_string()),
+            "a vinheta do principal devia estar na fila: {titulos:?}"
+        );
+        assert!(
+            titulos.contains(&"0055 - Cliente".to_string()),
+            "o spot do comercial devia estar na fila: {titulos:?}"
+        );
+
+        // O2-N3 (2.ª ronda): carregar o principal directo TAMBÉM
+        // funde o comercial órfão ao lado — o comportamento antigo
+        // (o spot "não devia entrar") era o defeito: os comerciais
+        // programados sumiam do ar em silêncio. A fusão é
+        // idempotente: recarregar não duplica o spot na fila.
+        let principal_txt = mapas
+            .join(format!("{hoje}.txt"))
+            .to_string_lossy()
+            .into_owned();
+        let (_, avisos) =
+            motor_carregar_mapa_interno(&estado, None, principal_txt, base_txt.clone())
+                .expect("carregar principal");
+        assert!(
+            avisos
+                .iter()
+                .any(|a| a.contains("fundidos no mapa principal")),
+            "o principal directo devia fundir o comercial órfão: {avisos:?}"
+        );
+        let titulos: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert!(
+            titulos.contains(&"v".to_string()),
+            "a vinheta devia estar na fila: {titulos:?}"
+        );
+        assert_eq!(
+            titulos.iter().filter(|t| *t == "0055 - Cliente").count(),
+            1,
+            "o spot fundido entra uma só vez ao carregar o principal: {titulos:?}"
+        );
+        // Recarregar o principal não duplica (fusão idempotente).
+        let principal_txt = mapas
+            .join(format!("{hoje}.txt"))
+            .to_string_lossy()
+            .into_owned();
+        motor_carregar_mapa_interno(&estado, None, principal_txt, base_txt)
+            .expect("recarregar principal");
+        let titulos: Vec<String> = estado
+            .motor
+            .lock()
+            .unwrap()
+            .estado()
+            .fila
+            .iter()
+            .map(|i| i.titulo.clone())
+            .collect();
+        assert_eq!(
+            titulos.iter().filter(|t| *t == "0055 - Cliente").count(),
+            1,
+            "recarregar não duplica o spot fundido: {titulos:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O2-N3: `ler_mapa_para_carregar` funde o comercial órfão ao
+    /// carregar o principal directo (texto fundido, sem duplicar as
+    /// linhas do comercial); sem comercial ao lado, não funde; um
+    /// ficheiro que NÃO é o principal do dia não herda os
+    /// comerciais do dia.
+    #[test]
+    fn ler_mapa_do_dia_funde_orfao_no_principal() {
+        let base = std::env::temp_dir().join(format!("playit-o2n3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mapas = base.join("Mapas");
+        std::fs::create_dir_all(&mapas).expect("criar Mapas");
+        let hoje = agendador::data_corrente_emissora();
+        let principal = mapas.join(format!("{hoje}.txt"));
+        std::fs::write(&principal, "06:00 VH\n").expect("principal");
+        std::fs::write(mapas.join(format!("comercial-{hoje}.txt")), "06:05 55\n")
+            .expect("comercial");
+        let (caminho, texto, fundido) =
+            ler_mapa_para_carregar(&principal.to_string_lossy()).expect("ler principal");
+        assert!(fundido, "com órfão ao lado, devia fundir");
+        assert_eq!(
+            caminho, principal,
+            "o caminho efectivo continua a ser o principal"
+        );
+        assert_eq!(
+            texto.lines().filter(|l| l.contains("55")).count(),
+            1,
+            "a linha do comercial entra uma só vez no texto fundido: {texto:?}"
+        );
+        assert!(
+            texto.contains("06:00 VH"),
+            "o principal mantém-se: {texto:?}"
+        );
+        // A fusão é idempotente: ler outra vez dá o mesmo texto.
+        let (_, texto2, fundido2) =
+            ler_mapa_para_carregar(&principal.to_string_lossy()).expect("reler principal");
+        assert!(fundido2, "na releitura também funde");
+        assert_eq!(texto, texto2, "o texto fundido é estável entre leituras");
+        // Sem comercial ao lado, não funde (nem inventa aviso).
+        std::fs::remove_file(mapas.join(format!("comercial-{hoje}.txt"))).unwrap();
+        let (_, texto_sem, fundido_sem) =
+            ler_mapa_para_carregar(&principal.to_string_lossy()).expect("ler sem comercial");
+        assert!(!fundido_sem, "sem órfão ao lado, não há fusão");
+        assert_eq!(
+            texto_sem, "06:00 VH\n",
+            "sem comercial, o texto é o do principal"
+        );
+        // Um ficheiro que não é o principal do dia não herda os
+        // comerciais do dia.
+        std::fs::write(mapas.join(format!("comercial-{hoje}.txt")), "06:05 55\n")
+            .expect("comercial de volta");
+        let especial = mapas.join("especial.txt");
+        std::fs::write(&especial, "07:00 VH\n").expect("especial");
+        let (_, texto_esp, fundido_esp) =
+            ler_mapa_para_carregar(&especial.to_string_lossy()).expect("ler especial");
+        assert!(
+            !fundido_esp,
+            "o mapa especial não funde os comerciais do dia"
+        );
+        assert_eq!(texto_esp, "07:00 VH\n", "o especial lê-se tal como está");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Base mínima para os testes da carga do SISTEMA (O3-N1/O1-N1):
+    /// `Vinhetas/v.wav` + `Mapas/<hoje>.txt` com o conteúdo dado.
+    /// Devolve (base, base_txt, hoje).
+    fn base_sistema(nome: &str, mapa: &str) -> (PathBuf, String, String) {
+        let base = std::env::temp_dir().join(format!("playit-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio");
+        let vinhetas = base.join("Vinhetas");
+        std::fs::create_dir_all(&vinhetas).expect("criar Vinhetas");
+        std::fs::copy(fixtures.join("musica-teste.wav"), vinhetas.join("v.wav"))
+            .expect("copiar vinheta");
+        let mapas = base.join("Mapas");
+        std::fs::create_dir_all(&mapas).expect("criar Mapas");
+        let hoje = agendador::data_corrente_emissora();
+        std::fs::write(mapas.join(format!("{hoje}.txt")), mapa).expect("mapa do dia");
+        (base.clone(), base.to_string_lossy().into_owned(), hoje)
+    }
+
+    /// O3-N1 (2.ª ronda): a carga do SISTEMA carrega o mapa do dia
+    /// sem sessão — sem sessão, o arranque fica sem mapa. E carrega
+    /// o mapa NOVO quando o ficheiro muda (é o que a virada do dia
+    /// faz, ao chamar este mesmo comando no tique de 1 Hz).
+    /// D1-R3-1 (3.ª ronda): com sessão de Visitante, a carga do
+    /// sistema RECUSA-SE — a via do sistema é para "sem operador".
+    #[test]
+    fn sistema_carrega_mapa_do_dia_sem_sessao() {
+        let (base, base_txt, hoje) = base_sistema("sistema-sem-sessao", "06:00 VH\n");
+        let relogio = || {
+            Box::new(RelogioFixo {
+                iso: format!("{hoje}T05:55:00-03:00"),
+            })
+        };
+        // Sem sessão nenhuma.
+        let estado = EstadoApp::novo_com_relogio(relogio());
+        let (estado_motor, _avisos, caminho) =
+            carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+                .expect("a carga do sistema não devia exigir sessão");
+        assert!(
+            caminho.ends_with(&format!("{hoje}.txt")),
+            "o sistema carrega o mapa do dia actual: {caminho}"
+        );
+        assert!(
+            estado_motor.fila.iter().any(|i| i.titulo == "v"),
+            "a vinheta do mapa devia estar na fila: {:?}",
+            estado_motor.fila
+        );
+        // D1-R3-1: com sessão de Visitante, a carga do sistema
+        // RECUSA-SE — a via do sistema é para "sem operador" e um
+        // Visitante com JS não pode forçar o recarregamento do mapa.
+        let estado_visitante = EstadoApp::novo_com_relogio(relogio());
+        *estado_visitante.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "visitante",
+            NivelOperador::Visitante,
+        )));
+        let erro = carregar_mapa_do_dia_sistema_interno(&estado_visitante, None, base_txt.clone())
+            .expect_err("com Visitante, a carga do sistema devia recusar");
+        assert!(
+            erro.contains("não tem permissão"),
+            "a recusa devia explicar a falta de permissão: {erro}"
+        );
+        // Virada sem sessão: o ficheiro do dia muda e a carga do
+        // sistema traz o mapa novo.
+        std::fs::write(
+            base.join("Mapas").join(format!("{hoje}.txt")),
+            "06:00 VH\n06:05 VH\n06:10 VH\n",
+        )
+        .expect("mapa novo");
+        let (estado_motor, _, _) = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect("a virada sem sessão devia carregar o mapa novo");
+        assert_eq!(
+            estado_motor.fila.iter().filter(|i| i.titulo == "v").count(),
+            3,
+            "o mapa novo entra inteiro na virada: {:?}",
+            estado_motor.fila
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D1-R3-1 (3.ª ronda, regressão i): sessão de Visitante +
+    /// comando de sistema → recusa, sem tocar na fila. Sem a
+    /// correcção, o Visitante recarregava o mapa do dia (limpava a
+    /// fila) pela porta que o H18 tinha fechado.
+    #[test]
+    fn sistema_com_sessao_visitante_recusa() {
+        let (base, base_txt, hoje) = base_sistema("sistema-visitante-recusa", "06:00 VH\n");
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "visitante",
+            NivelOperador::Visitante,
+        )));
+        let erro = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect_err("Visitante não devia forçar a carga do sistema");
+        assert!(
+            erro.contains("não tem permissão"),
+            "a recusa devia explicar a falta de permissão: {erro}"
+        );
+        assert!(
+            estado.motor.lock().unwrap().estado().fila.is_empty(),
+            "a fila não devia ter sido tocada pela tentativa recusada"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D1-R3-1 (3.ª ronda, regressão ii): no modelo de permissões
+    /// o Operador TEM `CarregarMapaDia` (`pode`, em
+    /// `radio-core/src/operadores.rs`) — só o Visitante não tem.
+    /// O único estado de "sessão activa sem a permissão" para um
+    /// Operador é a senha temporária por trocar (`trocar_senha` —
+    /// `exigir_permissao` recusa TUDO até à troca). Sem a
+    /// correcção, a carga do sistema corria na mesma.
+    #[test]
+    fn sistema_com_senha_temporaria_recusa() {
+        let (base, base_txt, _) = base_sistema("sistema-senha-temp", "06:00 VH\n");
+        let estado = estado_com_sessao_troca(NivelOperador::Operador);
+        // A recusa do portão chega antes de se procurar o mapa —
+        // o relógio do estado de teste não importa aqui.
+        let erro = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect_err("com senha temporária, a carga do sistema devia recusar");
+        assert!(
+            erro.contains("trocar a senha"),
+            "a recusa devia pedir a troca da senha: {erro}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D1-R3-1 (3.ª ronda, regressões iii + iv): sem sessão, a
+    /// pasta base pedida tem de ser a base persistida. Depois de
+    /// uma carga do sistema (que persiste a base em memória), outra
+    /// pasta base é recusada; a base correcta volta a carregar o
+    /// mapa do dia. Sem a correcção, qualquer pasta base era aceite.
+    #[test]
+    fn sistema_recusa_pasta_base_diferente_da_persistida() {
+        let (base, base_txt, hoje) = base_sistema("sistema-base-boa", "06:00 VH\n");
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+            .expect("a primeira carga do sistema devia correr");
+        let outra =
+            std::env::temp_dir().join(format!("playit-sistema-base-outra-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outra);
+        std::fs::create_dir_all(&outra).expect("criar outra base");
+        let erro = carregar_mapa_do_dia_sistema_interno(
+            &estado,
+            None,
+            outra.to_string_lossy().into_owned(),
+        )
+        .expect_err("pasta base diferente da persistida devia ser recusada");
+        assert!(
+            erro.contains("não é a pasta base guardada"),
+            "a recusa devia apontar a base guardada: {erro}"
+        );
+        // A base correcta continua a carregar o mapa do dia.
+        let (estado_motor, _, _) = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect("com a base correcta, a carga do sistema devia correr");
+        assert!(
+            estado_motor.fila.iter().any(|i| i.titulo == "v"),
+            "o mapa do dia devia carregar com a base correcta: {:?}",
+            estado_motor.fila
+        );
+        let _ = std::fs::remove_dir_all(&base);
+        let _ = std::fs::remove_dir_all(&outra);
+    }
+
+    /// O3-N1: sem mapa do dia, a carga do sistema falha com uma
+    /// mensagem clara (a UI pede o mapa ao operador) — nunca carrega
+    /// um mapa de outro dia nem um exemplo.
+    #[test]
+    fn sistema_sem_mapa_do_dia_falha() {
+        let base =
+            std::env::temp_dir().join(format!("playit-sistema-vazio-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("criar base");
+        let estado = EstadoApp::novo();
+        let erro = carregar_mapa_do_dia_sistema_interno(
+            &estado,
+            None,
+            base.to_string_lossy().into_owned(),
+        )
+        .expect_err("sem mapa do dia devia falhar");
+        assert!(erro.contains("Nenhum mapa do dia"), "{erro}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O1-N1 (2.ª ronda, parte Play It!): a carga do SISTEMA na
+    /// virada preserva os itens manuais e as pausas em espera, e
+    /// descarta a programação do dia anterior com o motivo certo no
+    /// log ("removido na virada automática do dia" — nunca "pelo
+    /// operador") e um aviso em `avisos_agenda`, que a tela mostra
+    /// (o `NoAr` renderiza `avisos_agenda`).
+    #[test]
+    fn sistema_na_virada_preserva_manuais_e_pausas() {
+        let (base, base_txt, hoje) = base_sistema("sistema-preserva", "06:00 VH\n");
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        // Sessão de Operador só para inserir os itens manuais (a
+        // inserção é um comando da UI, com portão); a virada corre
+        // SEM sessão.
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+            .expect("carga do sistema com sessão");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        motor_inserir_item_em_interno(
+            &estado,
+            999,
+            "musica",
+            "Pedido manual",
+            Some(&fixture.to_string_lossy()),
+            None,
+            None,
+        )
+        .expect("inserir item manual");
+        motor_inserir_pausa_interno(&estado).expect("inserir pausa manual");
+        // A virada: sem sessão e o mapa do dia mudou.
+        *estado.sessao.lock().unwrap() = None;
+        std::fs::write(
+            base.join("Mapas").join(format!("{hoje}.txt")),
+            "06:00 VH\n06:05 VH\n",
+        )
+        .expect("mapa novo");
+        let (estado_motor, _, _) = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect("a virada sem sessão devia correr");
+        let titulos: Vec<String> = estado_motor.fila.iter().map(|i| i.titulo.clone()).collect();
+        assert!(
+            titulos.contains(&"Pedido manual".to_string()),
+            "o item manual sobrevive à virada: {titulos:?}"
+        );
+        assert!(
+            titulos.contains(&"Pausa manual".to_string()),
+            "a pausa manual em espera sobrevive à virada: {titulos:?}"
+        );
+        assert_eq!(
+            estado_motor.fila.iter().filter(|i| i.titulo == "v").count(),
+            2,
+            "o mapa novo entra (2 vinhetas): {titulos:?}"
+        );
+        assert!(
+            estado_motor
+                .avisos_agenda
+                .iter()
+                .any(|a| a.contains("2 itens manuais preservados na fila")),
+            "o aviso da preservação chega ao estado (e à tela): {:?}",
+            estado_motor.avisos_agenda
+        );
+        let log = estado.motor.lock().unwrap().log().clone();
+        assert!(
+            log.entries
+                .iter()
+                .any(|e| e.cut_reason.as_deref() == Some("removido na virada automática do dia")),
+            "o descarte vai para o log com o motivo da virada: {:?}",
+            log.entries
+                .iter()
+                .map(|e| (&e.title_snapshot, &e.cut_reason))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !log.entries.iter().any(|e| e
+                .cut_reason
+                .as_deref()
+                .is_some_and(|m| m.contains("pelo operador"))),
+            "o log nunca culpa o operador por um descarte automático"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// D3-R4-1 (4.ª ronda, consequência não prevista do portão
+    /// D1-R3-1): a virada do dia é um evento de sistema — fica
+    /// ISENTA do portão. Com uma sessão de Visitante activa na
+    /// virada, o mapa do dia novo tem de entrar no ar na mesma
+    /// (com os manuais/pausas preservados). Sem a correcção, a
+    /// carga do sistema recusa-se com "não tem permissão" e o dia
+    /// novo nunca vira até ao logout. A agenda é posta com a data
+    /// de ontem (é o estado do motor à virada: mapa carregado
+    /// ontem, data corrente hoje) e sem bloco noturno no ar — é o
+    /// mesmo predicado que o tique da UI usa
+    /// (`precisa_trocar_dia`).
+    #[test]
+    fn sistema_na_virada_com_sessao_visitante_carrega() {
+        let (base, base_txt, hoje) = base_sistema("sistema-virada-visitante", "06:00 VH\n");
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        // Sessão de Operador só para a carga inicial e para inserir
+        // os itens manuais (a inserção é um comando da UI, com
+        // portão); a virada corre COM sessão de Visitante.
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+            .expect("carga do sistema com sessão");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        motor_inserir_item_em_interno(
+            &estado,
+            999,
+            "musica",
+            "Pedido manual",
+            Some(&fixture.to_string_lossy()),
+            None,
+            None,
+        )
+        .expect("inserir item manual");
+        motor_inserir_pausa_interno(&estado).expect("inserir pausa manual");
+        // A virada: o mapa do dia mudou e a agenda é de ontem.
+        std::fs::write(
+            base.join("Mapas").join(format!("{hoje}.txt")),
+            "06:00 VH\n06:05 VH\n",
+        )
+        .expect("mapa novo");
+        let (ano, mes, dia, _, _, _) = mapa_dia::data_hora_emissora(agora_epoch() - 86_400);
+        let ontem = format!("{ano:04}-{mes:02}-{dia:02}");
+        {
+            let mut motor = estado.motor.lock().unwrap();
+            let mut agenda = motor
+                .agenda()
+                .expect("a carga devia ter definido a agenda")
+                .clone();
+            agenda.date = ontem;
+            motor.definir_agenda(agenda);
+        }
+        // O Visitante fica com sessão activa na virada.
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "visitante",
+            NivelOperador::Visitante,
+        )));
+        let (estado_motor, _, _) = carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt)
+            .expect("a virada com Visitante devia correr — a virada é um evento de sistema");
+        let titulos: Vec<String> = estado_motor.fila.iter().map(|i| i.titulo.clone()).collect();
+        assert!(
+            titulos.contains(&"Pedido manual".to_string()),
+            "o item manual sobrevive à virada com Visitante: {titulos:?}"
+        );
+        assert!(
+            titulos.contains(&"Pausa manual".to_string()),
+            "a pausa manual em espera sobrevive à virada com Visitante: {titulos:?}"
+        );
+        assert_eq!(
+            estado_motor.fila.iter().filter(|i| i.titulo == "v").count(),
+            2,
+            "o mapa novo entra (2 vinhetas) mesmo com Visitante: {titulos:?}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// H17 completo (2.ª ronda): o spot registado depois da carga do
+    /// mapa entra na fila sem "Actualizar fila" — a verificação da
+    /// Entrada re-resolve os marcadores com o registo actual (é a
+    /// chamada a partir do caminho da app; o método do motor já tem
+    /// os seus próprios testes de regressão no radio-core).
+    #[test]
+    fn verificar_entrada_resolve_marcador_do_mapa() {
+        let (base, base_txt, hoje) = base_sistema("h17-entrada", "06:00 VH\n06:05 55\n");
+        // Comerciais/ vazio de propósito: o spot 55 ainda não existe
+        // — na carga, fica na fila como marcador sem ficheiro.
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        *estado.sessao.lock().unwrap() = Some(Sessao::nova(operador_teste(
+            "operador-teste",
+            NivelOperador::Operador,
+        )));
+        carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+            .expect("carga do sistema");
+        let fila = estado.motor.lock().unwrap().estado().fila;
+        assert!(
+            fila.iter()
+                .any(|i| i.titulo == "Comercial 55" && i.caminho.is_none()),
+            "o spot por registar devia ficar na fila como marcador: {:?}",
+            fila.iter()
+                .map(|i| (&i.titulo, &i.caminho))
+                .collect::<Vec<_>>()
+        );
+        // A redação regista o spot: o ficheiro vai para Comerciais/
+        // com sidecar e o registo central é actualizado.
+        let origem_dir = base.join("origem");
+        std::fs::create_dir_all(&origem_dir).expect("criar origem");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("spot-0055-teste.wav");
+        let origem = origem_dir.join("0055 - Cliente.wav");
+        std::fs::copy(&fixture, &origem).expect("copiar spot");
+        crate::registrar::registar_ficheiro_resultado(
+            &origem.to_string_lossy(),
+            crate::registrar::OpcoesRegisto {
+                tipo: Some("comercial".to_string()),
+                codigo: Some("55".to_string()),
+                valido_de: None,
+                valido_ate: None,
+            },
+            &base.join("Comerciais"),
+        )
+        .expect("registar o spot");
+        // A vigilância da Entrada (15 s) re-lê o registo e resolve
+        // o marcador — sem recarregar o mapa.
+        verificar_entrada_interno(&estado, base_txt).expect("verificar Entrada");
+        let estado_motor = estado.motor.lock().unwrap().estado();
+        assert!(
+            estado_motor
+                .fila
+                .iter()
+                .any(|i| i.titulo == "0055 - Cliente" && i.caminho.is_some()),
+            "o marcador devia estar resolvido depois da verificação: {:?}",
+            estado_motor
+                .fila
+                .iter()
+                .map(|i| (&i.titulo, &i.caminho))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !estado_motor
+                .fila
+                .iter()
+                .any(|i| i.titulo == "Comercial 55" && i.caminho.is_none()),
+            "não devia restar o marcador por resolver"
+        );
+        assert!(
+            estado_motor
+                .avisos_agenda
+                .iter()
+                .any(|a| a.contains("foi resolvido e entrou na fila")),
+            "a resolução avisa na agenda: {:?}",
+            estado_motor.avisos_agenda
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// O3-N9 (3.ª ronda, regressão): SEM sessão, o spot registado
+    /// pela redacção resolve o marcador "Por resolver" — a sonda de
+    /// 15 s re-lê `registos.json` do disco e re-resolve os
+    /// marcadores, no lugar, sem duplicar a fila. Sem a correcção,
+    /// `verificar_entrada_interno` recusava-se sem sessão e o
+    /// marcador ficava por resolver até ao login ou à virada. A
+    /// via de sistema NUNCA importa sidecars nem reescreve
+    /// `registos.json`: o ficheiro no disco fica byte a byte igual
+    /// e um sidecar à espera na Entrada não é importado.
+    #[test]
+    fn verificar_entrada_sem_sessao_resolve_marcador_do_mapa() {
+        let (base, base_txt, hoje) = base_sistema("h17-sem-sessao", "06:00 VH\n06:05 55\n");
+        // Comerciais/ vazio de propósito: o spot 55 ainda não existe
+        // — na carga, fica na fila como marcador sem ficheiro.
+        let estado = EstadoApp::novo_com_relogio(Box::new(RelogioFixo {
+            iso: format!("{hoje}T05:55:00-03:00"),
+        }));
+        // Sem sessão nenhuma: a carga do sistema carrega o mapa.
+        carregar_mapa_do_dia_sistema_interno(&estado, None, base_txt.clone())
+            .expect("carga do sistema sem sessão");
+        let fila = estado.motor.lock().unwrap().estado().fila;
+        assert_eq!(
+            fila.len(),
+            2,
+            "a fila devia ter a vinheta e o marcador: {fila:?}"
+        );
+        assert!(
+            fila.iter()
+                .any(|i| i.titulo == "Comercial 55" && i.caminho.is_none()),
+            "o spot por registar devia ficar na fila como marcador: {:?}",
+            fila.iter()
+                .map(|i| (&i.titulo, &i.caminho))
+                .collect::<Vec<_>>()
+        );
+        // A redação regista o spot: o ficheiro vai para Comerciais/
+        // com sidecar e o registo central é actualizado no disco.
+        let origem_dir = base.join("origem");
+        std::fs::create_dir_all(&origem_dir).expect("criar origem");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("spot-0055-teste.wav");
+        let origem = origem_dir.join("0055 - Cliente.wav");
+        std::fs::copy(&fixture, &origem).expect("copiar spot");
+        crate::registrar::registar_ficheiro_resultado(
+            &origem.to_string_lossy(),
+            crate::registrar::OpcoesRegisto {
+                tipo: Some("comercial".to_string()),
+                codigo: Some("55".to_string()),
+                valido_de: None,
+                valido_ate: None,
+            },
+            &base.join("Comerciais"),
+        )
+        .expect("registar o spot");
+        // Um sidecar à espera na Entrada (a via de sistema não o
+        // pode importar sem sessão — C8).
+        let entrada = base.join("Entrada");
+        std::fs::create_dir_all(&entrada).expect("criar Entrada");
+        let fantasma = entrada.join("0099 - Fantasma.wav");
+        std::fs::copy(&fixture, &fantasma).expect("copiar fantasma");
+        let registo_fantasma = FicheiroRegistado::novo(
+            &fantasma.to_string_lossy(),
+            radio_core::TipoFicheiro::Comercial,
+            Some("99"),
+            None,
+            None,
+            None,
+            agora_epoch(),
+            None,
+            None,
+        )
+        .expect("registo do fantasma");
+        escrever_sidecar(&registo_fantasma).expect("escrever sidecar do fantasma");
+        let registo_antes =
+            std::fs::read_to_string(base.join(NOME_FICHEIRO_REGISTO)).expect("ler registos.json");
+        // A sonda de 15 s, SEM sessão: re-lê o registo e resolve o
+        // marcador — sem recarregar o mapa e sem importar nada.
+        let devolvido = verificar_entrada_interno(&estado, base_txt)
+            .expect("sem sessão, a verificação devia correr o caminho de sistema");
+        assert_eq!(devolvido, 0, "nada foi indexado na Entrada sem sessão");
+        let registo_depois =
+            std::fs::read_to_string(base.join(NOME_FICHEIRO_REGISTO)).expect("reler registos.json");
+        assert_eq!(
+            registo_depois, registo_antes,
+            "a via de sistema nunca reescreve registos.json"
+        );
+        assert!(
+            estado
+                .registro_ficheiros
+                .lock()
+                .unwrap()
+                .ficheiros
+                .iter()
+                .all(|f| f.codigo.as_deref() != Some("99")),
+            "o sidecar da Entrada não devia ter sido importado sem sessão"
+        );
+        let estado_motor = estado.motor.lock().unwrap().estado();
+        assert_eq!(
+            estado_motor.fila.len(),
+            2,
+            "a resolução não duplica a fila: {:?}",
+            estado_motor
+                .fila
+                .iter()
+                .map(|i| &i.titulo)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            estado_motor
+                .fila
+                .iter()
+                .any(|i| i.titulo == "0055 - Cliente" && i.caminho.is_some()),
+            "o marcador devia estar resolvido depois da verificação sem sessão: {:?}",
+            estado_motor
+                .fila
+                .iter()
+                .map(|i| (&i.titulo, &i.caminho))
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !estado_motor
+                .fila
+                .iter()
+                .any(|i| i.titulo == "Comercial 55" && i.caminho.is_none()),
+            "não devia restar o marcador por resolver"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ─── Pré-carga em duas fases (H25) ─────────────────────────────
+
+    #[test]
+    fn precarga_em_duas_fases_instala_o_proximo() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        motor_inserir_item_em_interno(
+            &estado,
+            0,
+            "musica",
+            "Música teste",
+            Some(&fixture.to_string_lossy()),
+            None,
+            None,
+        )
+        .expect("inserir item manual");
+        assert!(
+            estado.motor.lock().unwrap().estado().proximo.is_none(),
+            "antes da pré-carga não há próximo instalado"
+        );
+        crate::audio::precarregar_em_duas_fases(&estado.motor);
+        let estado_motor = estado.motor.lock().unwrap().estado();
+        let proximo = estado_motor
+            .proximo
+            .as_ref()
+            .expect("a pré-carga em duas fases devia instalar o próximo");
+        assert_eq!(proximo.titulo, "Música teste");
+        assert!(
+            estado_motor.fila.is_empty(),
+            "o item pré-carregado sai da fila visível (é o próximo)"
+        );
+    }
+
+    #[test]
+    fn precarga_em_duas_fases_rejeita_item_sem_decode() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        motor_inserir_item_em_interno(
+            &estado,
+            0,
+            "musica",
+            "Ficheiro em falta",
+            Some("/nao/existe/falta.wav"),
+            None,
+            None,
+        )
+        .expect("inserir item manual");
+        let log_antes = estado.motor.lock().unwrap().estado().total_log;
+        crate::audio::precarregar_em_duas_fases(&estado.motor);
+        let estado_motor = estado.motor.lock().unwrap().estado();
+        assert!(
+            estado_motor.fila.is_empty(),
+            "o item que falha o decode é removido da fila"
+        );
+        assert!(estado_motor.proximo.is_none(), "nada fica pré-carregado");
+        assert!(
+            estado_motor.total_log > log_antes,
+            "o salto fica registado no log"
+        );
+    }
+
+    // ─── Log com SHA-256 do registo (H12) ─────────────────────────
+
+    #[test]
+    fn log_traz_sha256_do_registo_quando_o_ficheiro_toca() {
+        // Base com `registos.json`: a música de teste registada com
+        // o SHA-256 real do ficheiro. Depois de preparar a base (H12
+        // liga o registo ao motor), tocar a música e renderizar até
+        // ao fim: a entrada do log traz o `sha256_snapshot` do
+        // registo — sem a ligação, ficava vazio.
+        let base = std::env::temp_dir().join(format!("playit-h12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("criar base");
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio")
+            .join("musica-teste.wav");
+        let (sha256, _md5) = radio_core::track::hash_file(&fixture).expect("hash do fixture");
+        let mut registro = RegistroFicheiros::novo();
+        let registado = radio_core::FicheiroRegistado::novo(
+            &fixture.to_string_lossy(),
+            radio_core::TipoFicheiro::Musica,
+            Some("MUS1"),
+            Some(sha256.clone()),
+            None,
+            Some(2000),
+            0,
+            None,
+            None,
+        )
+        .expect("registo de teste");
+        registro.adicionar(registado).expect("adicionar registo");
+        registro
+            .guardar_em_ficheiro(base.join(NOME_FICHEIRO_REGISTO))
+            .expect("guardar registos.json");
+
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        preparar_base_interno(&estado, &base).expect("preparar base");
+        motor_inserir_item_em_interno(
+            &estado,
+            0,
+            "musica",
+            "Música teste",
+            Some(&fixture.to_string_lossy()),
+            None,
+            None,
+        )
+        .expect("inserir item manual");
+        {
+            let mut motor = estado.motor.lock().unwrap();
+            motor.tocar();
+            // Renderizar até a entrada do log fechar (~2 s de áudio).
+            for _ in 0..200 {
+                let _ = motor.renderizar(4096);
+                if motor.log().entries.iter().any(|e| e.ended_at.is_some()) {
+                    break;
+                }
+            }
+        }
+        let entradas = estado.motor.lock().unwrap().log().entries.clone();
+        let entrada = entradas
+            .iter()
+            .find(|e| e.title_snapshot == "Música teste")
+            .expect("o item tocado devia estar no log");
+        assert_eq!(
+            entrada.sha256_snapshot.as_deref(),
+            Some(sha256.as_str()),
+            "o log devia trazer o SHA-256 do registo"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ─── Listar ficheiros da pasta (P0-1) ───────────────────────────
+
+    #[test]
+    fn listar_ficheiros_pasta_com_registo_e_duracao() {
+        // Base de teste: 3 áudios de fixture + 1 texto + 1 ficheiro
+        // fora do âmbito (PDF — não aparece na lista).
+        let base = std::env::temp_dir().join(format!("playit-listar-pasta-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let musicas = base.join("Musicas");
+        std::fs::create_dir_all(&musicas).expect("criar Musicas");
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio");
+        for nome in [
+            "musica-teste.wav",
+            "spot-0055-teste.wav",
+            "whatsapp-teste.opus",
+        ] {
+            std::fs::copy(fixtures.join(nome), musicas.join(nome)).expect("copiar fixture");
+        }
+        std::fs::write(musicas.join("aviso.txt"), "texto ao vivo\n").expect("escrever txt");
+        std::fs::write(musicas.join("lixo.pdf"), "%PDF").expect("escrever pdf");
+        // `pastas.json` com a pasta a listar (caminho absoluto).
+        let pastas_json = serde_json::json!([{
+            "codigo": "MUS",
+            "nome": "Músicas FM",
+            "caminho": musicas.to_string_lossy(),
+            "tipo": "musica",
+        }]);
+        std::fs::write(
+            base.join("pastas.json"),
+            serde_json::to_string_pretty(&pastas_json).unwrap(),
+        )
+        .expect("escrever pastas.json");
+        // `registos.json`: só a música de teste está registada, com
+        // duração já medida (2000 ms) e código — a duração vem do
+        // registo, sem sondar o ficheiro.
+        let mut registro = RegistroFicheiros::novo();
+        let caminho_musica = musicas.join("musica-teste.wav");
+        let registado = radio_core::FicheiroRegistado::novo(
+            &caminho_musica.to_string_lossy(),
+            radio_core::TipoFicheiro::Musica,
+            Some("MUS1"),
+            None,
+            None,
+            Some(2000),
+            0,
+            None,
+            None,
+        )
+        .expect("registo de teste");
+        registro.adicionar(registado).expect("adicionar registo");
+        registro
+            .guardar_em_ficheiro(base.join(NOME_FICHEIRO_REGISTO))
+            .expect("guardar registos.json");
+
+        let lista =
+            listar_ficheiros_pasta_interno(&base.to_string_lossy(), "MUS").expect("listar pasta");
+        // 3 áudios + 1 texto; o PDF fica de fora.
+        assert_eq!(lista.len(), 4, "áudios + texto, sem o PDF");
+        let nomes: Vec<&str> = lista.iter().map(|f| f.nome.as_str()).collect();
+        assert!(nomes.contains(&"musica-teste.wav"));
+        assert!(nomes.contains(&"spot-0055-teste.wav"));
+        assert!(nomes.contains(&"whatsapp-teste.opus"));
+        assert!(nomes.contains(&"aviso.txt"));
+        assert!(!nomes.contains(&"lixo.pdf"));
+        // O registado traz o código e a duração do registo.
+        let musica = lista
+            .iter()
+            .find(|f| f.nome == "musica-teste.wav")
+            .expect("música registada na lista");
+        assert_eq!(musica.codigo.as_deref(), Some("MUS1"));
+        assert_eq!(musica.duracao_ms, Some(2000));
+        assert_eq!(musica.tipo, "musica");
+        // O não registado não tem código; a duração vem do ffmpeg
+        // (há ffmpeg neste VM) ou fica por medir sem ele.
+        let spot = lista
+            .iter()
+            .find(|f| f.nome == "spot-0055-teste.wav")
+            .expect("spot na lista");
+        assert_eq!(spot.codigo, None);
+        assert!(
+            spot.duracao_ms.is_none() || spot.duracao_ms.unwrap() > 0,
+            "duração medida ou por medir, nunca zero"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn listar_ficheiros_pasta_duracao_do_sidecar() {
+        // H26: um ficheiro NÃO registado no registo central, mas com
+        // sidecar `<ficheiro>.registro.json` com duração, traz a
+        // duração do sidecar — sem decodificar nem lançar o ffmpeg
+        // para a medir. O valor 12345 é deliberadamente diferente
+        // da duração real do fixture (~2 s): se viesse do ffmpeg,
+        // o teste falhava.
+        let base =
+            std::env::temp_dir().join(format!("playit-listar-sidecar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let musicas = base.join("Musicas");
+        std::fs::create_dir_all(&musicas).expect("criar Musicas");
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("fixtures")
+            .join("audio");
+        std::fs::copy(
+            fixtures.join("spot-0055-teste.wav"),
+            musicas.join("spot-0055-teste.wav"),
+        )
+        .expect("copiar fixture");
+        let pastas_json = serde_json::json!([{
+            "codigo": "COM",
+            "nome": "Comerciais",
+            "caminho": musicas.to_string_lossy(),
+            "tipo": "comercial",
+        }]);
+        std::fs::write(
+            base.join("pastas.json"),
+            serde_json::to_string_pretty(&pastas_json).unwrap(),
+        )
+        .expect("escrever pastas.json");
+        std::fs::write(
+            musicas.join("spot-0055-teste.wav.registro.json"),
+            "{\"ficheiro\": \"spot-0055-teste.wav\", \"sha256\": null, \"md5\": null, \"duracao_ms\": 12345, \"registado_em\": \"2026-12-09T06:00:00-03:00\", \"codigo\": \"55\", \"tipo\": \"comercial\", \"valido_de\": null, \"valido_ate\": null}",
+        )
+        .expect("escrever sidecar");
+        // Sem `registos.json` — o ficheiro não está no registo central.
+
+        let lista =
+            listar_ficheiros_pasta_interno(&base.to_string_lossy(), "COM").expect("listar pasta");
+        assert_eq!(lista.len(), 1, "só o spot");
+        let spot = &lista[0];
+        assert_eq!(spot.nome, "spot-0055-teste.wav");
+        assert_eq!(spot.codigo, None, "não está no registo central");
+        assert_eq!(
+            spot.duracao_ms,
+            Some(12345),
+            "a duração devia vir do sidecar, não do ffmpeg"
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn listar_ficheiros_pasta_codigo_desconhecido_recusa() {
+        let base =
+            std::env::temp_dir().join(format!("playit-listar-pasta-erro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).expect("criar base");
+        let erro = listar_ficheiros_pasta_interno(&base.to_string_lossy(), "XXX")
+            .expect_err("código desconhecido devia recusar");
+        assert!(erro.contains("XXX"), "{erro}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // ── Pré-escuta (CUE, P0-6) ──────────────────────────────────────
+    //
+    // Sem hardware neste VM: os testes cobrem o portão de permissão,
+    // o aviso de dispositivo por configurar / igual ao do ar e o
+    // estado — nunca abrem um stream do cpal.
+
+    #[test]
+    fn pre_escutar_sem_sessao_recusa() {
+        let estado = estado_com_sessao(None);
+        let erro = pre_escutar_interno(&estado, "/radio/spot.wav", None, None, None)
+            .expect_err("sem sessão devia recusar");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+    }
+
+    #[test]
+    fn pre_escutar_visitante_recusa() {
+        let estado = estado_com_sessao(Some(NivelOperador::Visitante));
+        let erro = pre_escutar_interno(&estado, "/radio/spot.wav", None, None, None)
+            .expect_err("visitante devia recusar");
+        assert!(erro.contains("não tem permissão"), "{erro}");
+    }
+
+    #[test]
+    fn pre_escutar_sem_dispositivo_avisa() {
+        // Operador com permissão, mas sem dispositivo configurado:
+        // falha com o aviso (não chega a tocar no hardware).
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let erro = pre_escutar_interno(&estado, "/radio/spot.wav", None, None, None)
+            .expect_err("sem dispositivo devia recusar com o aviso");
+        assert!(erro.contains("não configurada"), "{erro}");
+    }
+
+    #[test]
+    fn parar_pre_escuta_e_estado_sem_sessao() {
+        // Parar exige sessão; ler o estado não.
+        let estado = estado_com_sessao(None);
+        let estado_cue = estado_pre_escuta_interno(&estado).expect("ler o estado");
+        assert!(!estado_cue.a_tocar);
+        assert_eq!(estado_cue.dispositivo, None);
+        let erro = parar_pre_escuta_interno(&estado).expect_err("parar sem sessão devia recusar");
+        assert!(erro.contains("iniciar sessão"), "{erro}");
+    }
+
+    #[test]
+    fn parar_pre_escuta_operador_limpa() {
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        let estado_cue = parar_pre_escuta_interno(&estado).expect("parar");
+        assert!(!estado_cue.a_tocar);
+    }
+
+    #[test]
+    fn motor_dispositivo_ar_desligado_e_none() {
+        let estado = estado_com_sessao(None);
+        let dispositivo = motor_dispositivo_ar_interno(&estado).expect("ler o dispositivo do ar");
+        assert_eq!(dispositivo, None);
+    }
+
+    #[test]
+    fn pre_escutar_no_dispositivo_do_ar_recusa() {
+        // Com o dispositivo CUE igual ao do ar, a escuta recusa —
+        // mesmo com sessão de operador. O dispositivo do ar é
+        // simulado marcando-o no runtime (o áudio não arranca).
+        let estado = estado_com_sessao(Some(NivelOperador::Operador));
+        {
+            let mut audio = estado.audio.lock().unwrap();
+            audio.dispositivo = Some("Saída principal".to_string());
+        }
+        {
+            let mut cue = estado.pre_escuta.lock().unwrap();
+            cue.definir_dispositivo(Some("Saída principal".to_string()));
+        }
+        let erro = pre_escutar_interno(&estado, "/radio/spot.wav", None, None, None)
+            .expect_err("dispositivo igual ao do ar devia recusar");
+        assert!(erro.contains("mesmo dispositivo do ar"), "{erro}");
+    }
+
+    #[test]
+    fn titulo_ficheiro_usa_o_nome_sem_extensao() {
+        assert_eq!(titulo_ficheiro("/radio/spot-0055.wav", None), "spot-0055");
+        assert_eq!(
+            titulo_ficheiro("/radio/spot.wav", Some("Spot da loja".to_string())),
+            "Spot da loja"
+        );
+        assert_eq!(
+            titulo_ficheiro("/radio/spot.wav", Some("  ".to_string())),
+            "spot"
+        );
     }
 }

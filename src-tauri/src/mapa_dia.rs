@@ -11,9 +11,15 @@
 //!   3. `DD.txt` (dia do mês, ex.: `08.txt`)
 //!   4. `<dia>.txt` (dia da semana, ex.: `ter.txt`)
 //!   5. `mapa.txt` (genérico)
-//! E ainda, entre 1 e 2, qualquer `AAAA-MM-DD-*.txt` (tolerância a
-//! ficheiros com o dia da semana errado no nome, como o mapa de
-//! exemplo `2026-12-08-seg.txt` — 08/12/2026 foi uma terça-feira).
+//!      E ainda, entre 1 e 2, qualquer `AAAA-MM-DD-*.txt` (tolerância a
+//!      ficheiros com o dia da semana errado no nome, como o mapa de
+//!      exemplo `2026-12-08-seg.txt` — 08/12/2026 foi uma terça-feira).
+//!   6. `comercial-AAAA-MM-DD.txt` — ÚLTIMO RECURSO (C7, bateria
+//!      v0.2.0-beta.1): o ficheiro órfão que o Make It! escrevia
+//!      antes da fusão. Só é sugerido quando NÃO há mapa principal
+//!      para o dia; quando há principal, é ele que vale. E nunca se
+//!      carrega sozinho: `ler_mapa_do_dia_fundido` funde-o no mapa
+//!      do dia (ver abaixo).
 
 use std::path::{Path, PathBuf};
 
@@ -139,7 +145,11 @@ pub fn sugerir_arquivo(
 }
 
 /// Procura o mapa do dia numa pasta (`Mapas/` ou a pasta base).
-/// Devolve o primeiro candidato que existir, por ordem de busca.
+/// Devolve o primeiro candidato que existir, por ordem de busca —
+/// com o ficheiro órfão `comercial-AAAA-MM-DD.txt` como último
+/// recurso (C7): só quando não há mapa principal para o dia. Esta
+/// função NÃO funde nada: a fusão vive em
+/// `ler_mapa_do_dia_fundido` (ver abaixo).
 pub fn sugerir_mapa(
     pasta_mapas: &Path,
     ano: i32,
@@ -147,7 +157,203 @@ pub fn sugerir_mapa(
     dia: u32,
     dia_semana: &str,
 ) -> Option<PathBuf> {
+    if let Some(principal) = sugerir_mapa_principal(pasta_mapas, ano, mes, dia, dia_semana) {
+        return Some(principal);
+    }
+    let comercial = caminho_comercial_do_dia(pasta_mapas, ano, mes, dia);
+    if comercial.is_file() {
+        return Some(comercial);
+    }
+    None
+}
+
+/// Procura SÓ o mapa do dia principal (sem o órfão comercial): a
+/// ordem de busca sem o último recurso. É o que
+/// `ler_mapa_do_dia_fundido` usa para distinguir o principal do
+/// comercial.
+pub fn sugerir_mapa_principal(
+    pasta_mapas: &Path,
+    ano: i32,
+    mes: u32,
+    dia: u32,
+    dia_semana: &str,
+) -> Option<PathBuf> {
     sugerir_arquivo(pasta_mapas, ano, mes, dia, dia_semana, "mapa.txt")
+}
+
+/// Caminho do ficheiro órfão de comerciais do dia
+/// (`comercial-AAAA-MM-DD.txt`) numa pasta — o nome que o Make It!
+/// escrevia antes da fusão (C7). Hoje só existe em discos com mapas
+/// guardados pela versão anterior.
+pub fn caminho_comercial_do_dia(pasta_mapas: &Path, ano: i32, mes: u32, dia: u32) -> PathBuf {
+    pasta_mapas.join(format!("comercial-{ano:04}-{mes:02}-{dia:02}.txt"))
+}
+
+/// Minutos desde as 00:00 de uma hora `H:MM`/`HH:MM` no início da
+/// linha, ou `None` quando a linha não começa por uma hora.
+fn minutos_da_linha(linha: &str) -> Option<u32> {
+    let antes = linha.split_whitespace().next()?;
+    let mut partes = antes.split(':');
+    let horas: u32 = partes.next()?.parse().ok()?;
+    let minutos: u32 = partes.next()?.parse().ok()?;
+    if partes.next().is_some() || horas > 23 || minutos > 59 {
+        return None;
+    }
+    Some(horas * 60 + minutos)
+}
+
+/// `true` se o resto da linha (depois da hora) é um marcador de
+/// modo de bloco (`HH:MM FIXO` / `DESCARTE` / `LOCKED`): declara o
+/// modo do bloco, não é uma linha de itens — nunca se acrescenta um
+/// comercial a ela.
+fn eh_marcador_modo(resto: &str) -> bool {
+    matches!(
+        resto.trim().to_ascii_uppercase().as_str(),
+        "FIXO" | "DESCARTE" | "LOCKED"
+    )
+}
+
+/// Itens de uma linha de mapa (`HH:MM VH, 55, 23` → `["VH", "55",
+/// "23"]`), ou `None` quando a linha não é uma linha de itens.
+fn itens_da_linha(linha: &str) -> Option<Vec<String>> {
+    let resto = linha.split_once(char::is_whitespace)?.1;
+    if resto.trim().is_empty() || eh_marcador_modo(resto) {
+        return None;
+    }
+    Some(
+        resto
+            .split(',')
+            .map(|item| item.trim().to_string())
+            .filter(|item| !item.is_empty())
+            .collect(),
+    )
+}
+
+/// Funde os comerciais de um texto `comercial-AAAA-MM-DD.txt` no
+/// texto do mapa do dia principal, mantendo o resto da programação
+/// (C7, bateria v0.2.0-beta.1 — rede de segurança do Play It! para
+/// os ficheiros órfãos que já existam no disco).
+///
+/// Por linha de comercial (`HH:MM <código>`), por ordem de hora:
+/// - se já existir uma linha de itens a essa hora com o código,
+///   salta (idempotente);
+/// - se existir a linha a essa hora sem o código, acrescenta
+///   `, <código>` a essa linha (o mesmo break);
+/// - senão insere uma linha nova `HH:MM <código>` na posição
+///   cronológica (a seguir a um marcador de modo da mesma hora,
+///   quando houver).
+///
+/// Comentários (`# ...`) e linhas sem hora ficam onde estão. A
+/// gémea desta função vive em `make-it/src-tauri/src/lib.rs`
+/// (`fundir_comerciais_no_mapa` — a fusão canónica, ao guardar) —
+/// ao mudar uma, mudar a outra.
+pub fn fundir_comerciais_no_mapa(texto_principal: &str, texto_comercial: &str) -> String {
+    // Inserções do ficheiro comercial: (minutos, hora, código).
+    let mut insercoes: Vec<(u32, String, String)> = Vec::new();
+    for linha in texto_comercial.replace("\r\n", "\n").lines() {
+        let minutos = match minutos_da_linha(linha) {
+            Some(m) => m,
+            None => continue,
+        };
+        let hora = linha.split_whitespace().next().unwrap_or("").to_string();
+        if let Some(itens) = itens_da_linha(linha) {
+            for codigo in itens {
+                insercoes.push((minutos, hora.clone(), codigo));
+            }
+        }
+    }
+    let mut linhas: Vec<String> = texto_principal
+        .replace("\r\n", "\n")
+        .lines()
+        .map(str::to_string)
+        .collect();
+    for (minutos, hora, codigo) in insercoes {
+        let codigo = codigo.trim().to_ascii_uppercase();
+        let mut alvo: Option<usize> = None;
+        let mut marcador_mesma_hora: Option<usize> = None;
+        for (indice, linha) in linhas.iter().enumerate() {
+            if minutos_da_linha(linha) != Some(minutos) {
+                continue;
+            }
+            if itens_da_linha(linha).is_some() {
+                alvo = Some(indice);
+                break;
+            }
+            if eh_marcador_modo(
+                linha
+                    .split_once(char::is_whitespace)
+                    .map(|x| x.1)
+                    .unwrap_or(""),
+            ) {
+                marcador_mesma_hora = Some(indice);
+            }
+        }
+        if let Some(indice) = alvo {
+            let itens = itens_da_linha(&linhas[indice]).unwrap_or_default();
+            if itens
+                .iter()
+                .any(|item| item.trim().to_ascii_uppercase() == codigo)
+            {
+                continue; // já lá está.
+            }
+            linhas[indice] = format!("{}, {codigo}", linhas[indice].trim_end());
+            continue;
+        }
+        let nova = format!("{hora} {codigo}");
+        if let Some(indice) = marcador_mesma_hora {
+            linhas.insert(indice + 1, nova);
+            continue;
+        }
+        let posicao = linhas
+            .iter()
+            .position(|linha| minutos_da_linha(linha).is_some_and(|m| m > minutos))
+            .unwrap_or(linhas.len());
+        linhas.insert(posicao, nova);
+    }
+    let mut texto = linhas.join("\n");
+    if !texto.is_empty() {
+        texto.push('\n');
+    }
+    texto
+}
+
+/// Lê o mapa do dia com os comerciais fundidos (C7 — rede de
+/// segurança do Play It!).
+///
+/// Devolve `(caminho, texto)`: o caminho é o do mapa principal (ou
+/// o do comercial, quando não há principal) e o texto é o mapa do
+/// dia com os comerciais do `comercial-AAAA-MM-DD.txt` fundidos —
+/// nunca o comercial sozinho quando há um mapa principal. Sem mapa
+/// nem comercial, devolve `None`.
+///
+/// PONTO DE LIGAÇÃO (para quem mexe em `lib.rs`): o carregamento
+/// do mapa (`motor_carregar_mapa_interno`) deve usar esta função
+/// quando o caminho escolhido é o mapa do dia — em vez de ler o
+/// ficheiro sozinho — para um `comercial-*` órfão nunca ir ao ar
+/// sem o resto da programação.
+pub fn ler_mapa_do_dia_fundido(
+    pasta_mapas: &Path,
+    ano: i32,
+    mes: u32,
+    dia: u32,
+    dia_semana: &str,
+) -> Option<(PathBuf, String)> {
+    let comercial = caminho_comercial_do_dia(pasta_mapas, ano, mes, dia);
+    let texto_comercial = if comercial.is_file() {
+        std::fs::read_to_string(&comercial).ok()
+    } else {
+        None
+    };
+    match sugerir_mapa_principal(pasta_mapas, ano, mes, dia, dia_semana) {
+        Some(principal) => {
+            let mut texto = std::fs::read_to_string(&principal).ok()?;
+            if let Some(comerciais) = texto_comercial {
+                texto = fundir_comerciais_no_mapa(&texto, &comerciais);
+            }
+            Some((principal, texto))
+        }
+        None => texto_comercial.map(|texto| (comercial, texto)),
+    }
 }
 
 #[cfg(test)]
@@ -261,6 +467,77 @@ mod tests {
             sugerir_mapa(&dir, ano, mes, dia, dia_semana),
             Some(dir.join("2026-12-08.txt"))
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sugerir_mapa_cai_para_comercial_quando_nao_ha_principal() {
+        // C7: o órfão `comercial-AAAA-MM-DD.txt` é o último recurso
+        // — só quando não há mapa principal para o dia.
+        let dir = pasta_teste("comercial-fallback");
+        std::fs::write(dir.join("comercial-2026-12-08.txt"), "06:00 55\n").unwrap();
+        assert_eq!(
+            sugerir_mapa(&dir, 2026, 12, 8, "ter"),
+            Some(dir.join("comercial-2026-12-08.txt"))
+        );
+        // Com mapa principal, é o principal que vale.
+        std::fs::write(dir.join("2026-12-08.txt"), "06:00 VH\n").unwrap();
+        assert_eq!(
+            sugerir_mapa(&dir, 2026, 12, 8, "ter"),
+            Some(dir.join("2026-12-08.txt"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fundir_comerciais_no_mapa_insere_e_acrescenta_sem_duplicar() {
+        // C7: a fusão é a gémea da do Make It! — o mesmo break
+        // recebe o comercial, uma hora nova abre linha em ordem, e
+        // repetir a fusão não duplica.
+        let principal = "# Mapa do dia\n06:00 VH\n07:00 VH, 23\n08:00 VHC\n";
+        let comercial = "# Mapa comercial — 2026-12-08\n06:00 55\n06:00 77\n12:00 55\n";
+        let fundido = fundir_comerciais_no_mapa(principal, comercial);
+        assert!(fundido.contains("06:00 VH, 55, 77\n"), "texto: {fundido}");
+        assert!(fundido.contains("07:00 VH, 23\n"), "texto: {fundido}");
+        assert!(fundido.contains("12:00 55\n"), "texto: {fundido}");
+        assert!(fundido.contains("# Mapa do dia\n"), "texto: {fundido}");
+        let pos = |agulha: &str| fundido.find(agulha).unwrap();
+        assert!(pos("06:00") < pos("07:00"));
+        assert!(pos("08:00") < pos("12:00"));
+        // Segunda fusão: idêntico.
+        assert_eq!(fundir_comerciais_no_mapa(&fundido, comercial), fundido);
+    }
+
+    #[test]
+    fn fundir_comerciais_nao_cola_no_marcador_modo() {
+        let principal = "06:00 VH\n07:00 FIXO\n08:00 VHC\n";
+        let fundido = fundir_comerciais_no_mapa(principal, "07:00 55\n");
+        assert!(fundido.contains("07:00 FIXO\n"), "texto: {fundido}");
+        assert!(fundido.contains("07:00 55\n"), "texto: {fundido}");
+        assert!(!fundido.contains("FIXO, 55"), "texto: {fundido}");
+    }
+
+    #[test]
+    fn ler_mapa_do_dia_fundido_funde_comercial_no_principal() {
+        let dir = pasta_teste("fundido");
+        std::fs::write(dir.join("2026-12-08.txt"), "06:00 VH\n08:00 VHC\n").unwrap();
+        std::fs::write(dir.join("comercial-2026-12-08.txt"), "06:00 55\n12:00 77\n").unwrap();
+        let (caminho, texto) = ler_mapa_do_dia_fundido(&dir, 2026, 12, 8, "ter").unwrap();
+        assert_eq!(caminho, dir.join("2026-12-08.txt"));
+        assert!(texto.contains("06:00 VH, 55\n"), "texto: {texto}");
+        assert!(texto.contains("12:00 77\n"), "texto: {texto}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ler_mapa_do_dia_fundido_so_comercial_e_sem_nada() {
+        let dir = pasta_teste("fundido-so-comercial");
+        std::fs::write(dir.join("comercial-2026-12-08.txt"), "06:00 55\n").unwrap();
+        let (caminho, texto) = ler_mapa_do_dia_fundido(&dir, 2026, 12, 8, "ter").unwrap();
+        assert_eq!(caminho, dir.join("comercial-2026-12-08.txt"));
+        assert!(texto.contains("06:00 55\n"));
+        std::fs::remove_file(dir.join("comercial-2026-12-08.txt")).unwrap();
+        assert_eq!(ler_mapa_do_dia_fundido(&dir, 2026, 12, 8, "ter"), None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
