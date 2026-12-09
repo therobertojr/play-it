@@ -17,6 +17,12 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# O GITHUB_TOKEN precisa de escrita para publicar os instaladores na
+# Release da tag (softprops/action-gh-release); sem isto a publicação
+# falha com "Resource not accessible by integration".
+permissions:
+  contents: write
+
 jobs:
   build:
     strategy:
