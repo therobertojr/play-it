@@ -33,8 +33,11 @@ repositórios (`make-it`, `record-it`).
 
 Requisitos: Windows 10 ou 11 de 64 bits. Não é preciso instalar mais
 nada antes: o instalador de cada programa já traz o que precisa (o
-WebView2 já vem no Windows 11; no Windows 10, se o programa pedir, é
-só instalar o WebView2 da Microsoft).
+WebView2 já vem no Windows 11; no Windows 10, o instalador traz o
+bootstrapper do WebView2 embutido e descarrega o runtime da Microsoft
+nessa altura — é preciso internet nesse momento; num PC sem internet e
+sem WebView2, instale antes o runtime "Evergreen" da Microsoft a
+partir de outro PC).
 
 1. Descarregue `AutomacaoRadio-0.1.0-Windows-x64.exe` da Release.
 2. Clique duas vezes no ficheiro. O Windows vai mostrar o aviso do
@@ -57,9 +60,10 @@ que foi ao ar.
 
 Painel de Controlo → Programas → **Automação de Rádio** → Desinstalar.
 A desinstalação remove os 3 programas (corre o desinstalador de cada
-`.msi`), os atalhos e a pasta da suíte. Os ficheiros de áudio, mapas e
-grades da rádio **não** são apagados (estão nas pastas de trabalho,
-fora da pasta de instalação).
+`.msi`), os atalhos, a pasta da suíte e o menu de contexto "Registrar
+no Play It!". Os ficheiros de áudio, mapas e grades da rádio **não**
+são apagados (estão nas pastas de trabalho, fora da pasta de
+instalação), nem os dados do operador em `%APPDATA%`.
 
 Também é possível desinstalar cada programa sozinho, pelo seu nome
 (Play It!, Make It!, Record It!) no mesmo Painel de Controlo.
@@ -89,6 +93,15 @@ sudo apt remove play-it make-it record-it
 ```
 
 Os ficheiros de áudio, mapas e grades da rádio não são apagados.
+
+## Licenças de terceiros
+
+A suíte é MIT (ver `LICENSE` em cada repositório). O aviso de
+licenças de terceiros (`THIRD-PARTY-LICENSES.md` — ffmpeg GPLv3,
+Symphonia MPL-2.0, cpal Apache-2.0) é instalado na pasta da suíte
+(`THIRD-PARTY-LICENSES.md`, com atalho no Menu Iniciar) e acompanha
+cada pacote `.msi`/`.deb` como recurso. Ver também
+`docs/EMPACOTAMENTO.md` em cada app.
 
 ## Instalação individual
 
