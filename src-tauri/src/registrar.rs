@@ -759,16 +759,31 @@ mod tests {
     /// não só o do PATH — aqui com um "ffmpeg" falso num diretório
     /// temporário, que escreve uma linha `Duration:` no stderr e sai
     /// com erro, como o `ffmpeg -i` real sem ficheiro de saída.
+    ///
+    /// O falso é um script na sintaxe do SO: no Windows tem de ser
+    /// um `.bat` (o `Command` do Rust executa-o via `cmd.exe`) — um
+    /// script `#!/bin/sh` chamado `ffmpeg`, sem extensão `.exe`, nem
+    /// arranca no Windows e a medição devolve `None` (CI #18).
     #[test]
     fn duracao_com_ffmpeg_usa_binario_injectado() {
         let dir =
             std::env::temp_dir().join(format!("playit-teste-registrar-ffmpeg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
         let falso = dir.join("ffmpeg");
+        #[cfg(windows)]
+        let falso = dir.join("ffmpeg.bat");
+        #[cfg(unix)]
         std::fs::write(
             &falso,
             "#!/bin/sh\necho \"  Duration: 00:00:07.32, start: 0.000000, bitrate: 24 kb/s\" >&2\nexit 1\n",
+        )
+        .unwrap();
+        #[cfg(windows)]
+        std::fs::write(
+            &falso,
+            "@echo off\r\necho   Duration: 00:00:07.32, start: 0.000000, bitrate: 24 kb/s >&2\r\nexit /b 1\r\n",
         )
         .unwrap();
         #[cfg(unix)]
