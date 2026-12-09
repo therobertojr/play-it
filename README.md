@@ -25,7 +25,7 @@ rádio. Quem já operou um sistema destes opera o Play It! no primeiro dia.
 7. [Primeiro uso — passo a passo](#7-primeiro-uso--passo-a-passo)
 8. [O radio-core (dependência)](#8-o-radio-core-dependência)
 9. [Registrar no menu de contexto](#9-registrar-no-menu-de-contexto)
-10. [Estado atual — o que é scaffold, o que é real](#10-estado-atual--o-que-é-scaffold-o-que-é-real)
+10. [Estado atual — o que está pronto, o que falta](#10-estado-atual--o-que-está-pronto-o-que-falta)
 11. [Testes e CI](#11-testes-e-ci)
 12. [Licença](#12-licença)
 13. [Barra de ferramentas, Spaces, layout e Gestor](#13-barra-de-ferramentas-spaces-layout-e-gestor)
@@ -186,9 +186,11 @@ Gramática completa (com o exemplo 06:00–08:00): [`docs/FORMATO-TXT.md`](docs/
 ```
 
 Códigos reservados: `VH` (vinheta de hora), `VHC` (vinheta de hora
-certa), `HC` (hora certa — voz `HH`+`MM`), `TEMP` (temperatura),
-`55`/`23`/… (comercial por código numérico), `MUS:<código>`,
-`TRILHA:<código>`, `TEXTO:<código>`.
+certa), `HC` (hora certa — voz `HH`+`MM`), `55`/`23`/… (comercial por
+código numérico), `MUS:<código>`, `TRILHA:<código>`,
+`TEXTO:<código>`. `TEMP` (temperatura) foi descontinuado em
+08/12/2026 — continua reservado, mas já não resolve; mapas com `TEMP`
+dão um aviso de validação.
 
 ---
 
@@ -208,7 +210,7 @@ npm run tauri dev        # ou: cargo tauri dev  (dentro de src-tauri)
 npm run dev              # http://localhost:1420
 
 # Produção / instalador
-npm run tauri build      # .msi no Windows; .deb/.AppImage no Linux
+npm run tauri build      # .msi no Windows; .deb no Linux
 ```
 
 Detalhe de execução, primeiro uso e solução de problemas:
@@ -299,25 +301,22 @@ Linux: script Nautilus + ServiceMenu Dolphin):
 
 ---
 
-## 10. Estado atual — o que é scaffold, o que é real
+## 10. Estado atual — o que está pronto, o que falta
 
 | Peça | Estado |
 |---|---|
-| UI React (No Ar, fila, Spaces, Blocos Executados, pastas, Gestor, toolbar, layout travável) | ✅ Real e funcional (estado local + fallback de exemplo); `npm run build` verificado |
-| Comandos Tauri finos (`carregar_mapa`, `fila_*`, `obter_fila`, `registrar_execucao`, `versao_core`) | ✅ Escritos, delegam ao core — **por verificar com `cargo check`** (o core ainda não publicou; ver abaixo) |
-| Parser do mapa `.txt` | 🔶 No `radio-core` (em paralelo); o Play It! só o chama |
-| Motor de áudio (cpal/symphonia, crossfade, silêncio) | ⏳ Esqueleto em `src-tauri/src/audio.rs` — **Prompt 2** |
-| Registrar (`--install` / `--register`) | ✅ Implementado só com `std` (Windows via `reg.exe`, Linux via Nautilus/Dolphin) — **por testar no Windows** |
-| Registo de pastas, SQLite, utilizadores, ECAD | ⏳ Fatias seguintes (Make It! / Record It!) |
-| CI Windows + Linux | ✅ Configurado (`.github/workflows/ci.yml`) |
+| UI React (No Ar, fila, Spaces, Blocos Executados, pastas, Gestor, toolbar, layout travável) | ✅ Real e funcional; `npm run build` verificado |
+| Comandos Tauri finos (`carregar_mapa`, `fila_*`, `obter_fila`, `registrar_execucao`, `versao_core`) | ✅ Escritos, delegam ao core, verificados com `cargo check` e no CI |
+| Parser do mapa `.txt` | ✅ No `radio-core` (público); o Play It! só o chama |
+| Motor de áudio (cpal/symphonia, crossfade, silêncio) | ✅ Implementado; saída de áudio real ainda por testar no PC da emissora (sem placa de som neste VM) |
+| Registrar (`--install` / `--register`) | ✅ Implementado só com `std` (Windows via `reg.exe`, Linux via Nautilus/Dolphin) — **por testar o clique real no Windows**; o comando registado é `--register` |
+| Registo de pastas, SQLite, utilizadores, ECAD | 🔶 Registo de pastas e ficheiros feito; login de operadores e relatório ECAD `.exp` em curso/em pausa — ver o plano de execução |
+| CI Windows + Linux | ✅ Verde (play-it #17, tentativa 2, 08/12/2026) |
 
-**O que falta para compilar o Rust:** o crate `radio-core` ainda não
-existe no GitHub (`https://github.com/therobertojr/radio-core` — verificado
-em 08/12/2026: repositório não encontrado) e **não há Rust instalado
-nesta máquina** (`cargo: command not found`). Por isso o `cargo test` /
-`cargo check` do `src-tauri` **não foi executado** — ver
-[`docs/EXECUCAO.md`](docs/EXECUCAO.md#o-que-não-foi-verificado-neste-scaffold).
-O frontend foi verificado: `npm run build` (`tsc` + `vite build`) passa.
+O crate `radio-core` existe e é público
+(`https://github.com/therobertojr/radio-core`). O `cargo test` /
+`cargo check` do `src-tauri` corre no CI (Windows + Linux). O
+frontend foi verificado: `npm run build` (`tsc` + `vite build`) passa.
 
 ---
 
@@ -325,11 +324,10 @@ O frontend foi verificado: `npm run build` (`tsc` + `vite build`) passa.
 
 - **Frontend:** `npm run build` (TypeScript estrito + Vite). Verificado
   neste scaffold.
-- **Rust:** `cargo test --manifest-path src-tauri/Cargo.toml` (quando o
-  `radio-core` existir e o Rust estiver instalado).
+- **Rust:** `cargo test --manifest-path src-tauri/Cargo.toml`.
 - **CI:** `.github/workflows/ci.yml` — `ubuntu-latest` + `windows-latest`:
   `npm ci` + `npm run build`, `cargo test` e build Tauri
-  (`.msi` no Windows; `.deb` + `.AppImage` no Linux).
+  (`.msi` no Windows; `.deb` no Linux).
 
 Fixtures de teste (áudios curtos gerados com FFmpeg, tons senoidais de
 2 s — **não são músicas reais**):
@@ -462,8 +460,9 @@ ficheiro próprio de tema. “Repor layout” não mexe no tema.
 **Cores por tipo na fila** (faixa lateral de 4 px + chip com o código
 do tipo, nunca só cor): música âmbar `MUS`, comercial verde `COM`,
 vinheta azul `VIN`, trilha laranja `TRI`, hora certa cinza-azulado
-`HC`, temperatura ciano `TEMP`, texto violeta `TXT`, pausa/comando
-cinza. A legenda fica sempre visível no rodapé da fila. O item no ar
+`HC`, texto violeta `TXT`, pausa/comando
+cinza. (A temperatura saiu da legenda: o código `TEMP` foi
+descontinuado em 08/12/2026.) A legenda fica sempre visível no rodapé da fila. O item no ar
 leva selo vermelho `NO AR`; o próximo, borda verde + selo `PROX`; o
 já tocado fica cinzento; o item com erro, texto vermelho riscado +
 `✕`.

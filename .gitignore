@@ -9,6 +9,9 @@ src-tauri/target/
 src-tauri/gen/
 src-tauri/*.dll
 src-tauri/*.so
+# Binário ffmpeg (sidecar) — descarregado em build-time pelo CI, nunca
+# commitado (ver docs/EMPACOTAMENTO.md).
+src-tauri/binaries/
 
 # Logs e sistema
 *.log
