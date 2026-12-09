@@ -1,6 +1,6 @@
 [package]
 name = "play-it"
-version = "0.2.0-beta.1"
+version = "0.2.0"
 description = "Play It! — Automação/playout de rádio 24/7 (Tauri 2 + radio-core)"
 authors = ["Roberto Oliveira de Lima Junior"]
 edition = "2021"

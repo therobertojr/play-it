@@ -12,8 +12,14 @@
 ; Como é gerado (ver .github/workflows/release.yml):
 ;   1. cada app publica o seu .msi na sua própria Release (tag vX.Y.Z);
 ;   2. o workflow de release descarrega os 3 .msi para ESTA pasta;
-;   3. `makensis /DVERSION=<versão> automacao-radio.nsi`
-;      (o /DVERSION substitui o valor por omissão abaixo).
+;   3. `makensis /DAPPVERSION=<versão da app> /DTAGVERSION=<versão da tag> automacao-radio.nsi`
+;      (os /D… substituem os valores por omissão abaixo).
+;
+; Duas versões: APPVERSION é a versão da app instalada (`0.2.0`) —
+; nomes dos .msi e DisplayVersion; TAGVERSION é a versão da tag
+; (`0.2.0-beta.1`) — nome do .exe e título do instalador. A versão da
+; app é a tag sem o sufixo pré-release (o MSI/WiX rejeita pré-release
+; não numérico); ver .github/workflows/release.yml.
 ; Validação local: precisa do NSIS instalado (`makensis`); neste VM não
 ; há NSIS, por isso a validação da sintaxe corre no CI (job Windows do
 ; workflow de release).
@@ -44,8 +50,11 @@
 ;     desinstalador remove TODAS as entradas com o mesmo prefixo
 ;     (antes, parava na primeira e deixava a outra órfã sem aviso).
 
-!ifndef VERSION
-  !define VERSION "0.2.0-beta.1"
+!ifndef APPVERSION
+  !define APPVERSION "0.2.0"
+!endif
+!ifndef TAGVERSION
+  !define TAGVERSION "0.2.0-beta.1"
 !endif
 
 !define SUITE_NOME "Hitmo Audio Suite"
@@ -59,19 +68,19 @@ Var InstalacoesAntigas
 ; que nada fique com caracteres trocados no registo nem nas
 ; pastas/atalhos.
 Unicode True
-!define MSI_PLAYIT "Play It!_${VERSION}_x64_pt-BR.msi"
-!define MSI_MAKEIT "Make It!_${VERSION}_x64_pt-BR.msi"
-!define MSI_RECORDIT "Record It!_${VERSION}_x64_pt-BR.msi"
+!define MSI_PLAYIT "Play It!_${APPVERSION}_x64_pt-BR.msi"
+!define MSI_MAKEIT "Make It!_${APPVERSION}_x64_pt-BR.msi"
+!define MSI_RECORDIT "Record It!_${APPVERSION}_x64_pt-BR.msi"
 
-Name "${SUITE_NOME} ${VERSION}"
-OutFile "HitmoAudioSuite-${VERSION}-Windows-x64.exe"
+Name "${SUITE_NOME} ${TAGVERSION}"
+OutFile "HitmoAudioSuite-${TAGVERSION}-Windows-x64.exe"
 InstallDir "$PROGRAMFILES64\${SUITE_NOME}"
 InstallDirRegKey HKLM "Software\${SUITE_NOME}" "InstallDir"
 RequestExecutionLevel admin
 SetCompressor /SOLID lzma
 Icon "..\..\src-tauri\icons\icon.ico"
 UninstallIcon "..\..\src-tauri\icons\icon.ico"
-BrandingText "${SUITE_NOME} ${VERSION}"
+BrandingText "${SUITE_NOME} ${TAGVERSION}"
 
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
@@ -266,7 +275,7 @@ Section -Post
   ; O DisplayName é só o nome da suíte (sem a lista de programas):
   ; numa instalação parcial, a lista estaria errada.
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "DisplayName" "${SUITE_NOME}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "DisplayVersion" "${VERSION}"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "DisplayVersion" "${APPVERSION}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "Publisher" "${SUITE_PUBLISHER}"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "UninstallString" "$INSTDIR\desinstalar.exe"
   WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\HitmoAudioSuite" "NoModify" 1

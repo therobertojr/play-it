@@ -789,13 +789,13 @@ fn instalar_windows() {
 #[cfg(target_os = "windows")]
 fn instalado_windows() -> bool {
     let exe = exe_atual();
-    let comando = comando_registar(&exe, "\"%1\"");
+    let esperado = comando_registar(&exe, "\"%1\"");
     let chave = format!(r"{}\command", chave_windows(EXTENSOES[0]));
     let mut comando = std::process::Command::new("reg");
     sem_janela(&mut comando);
     match comando.args(["query", &chave, "/ve"]).output() {
         Ok(saida) if saida.status.success() => {
-            String::from_utf8_lossy(&saida.stdout).contains(&comando)
+            String::from_utf8_lossy(&saida.stdout).contains(esperado.as_str())
         }
         _ => false,
     }

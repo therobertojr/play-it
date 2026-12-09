@@ -1757,7 +1757,7 @@ export default function App() {
           <Login aoEntrar={aoEntrar} aoContinuarSemOperador={aoContinuarSemOperador} />
         </main>
         <footer className="rodape">
-          Play It! 0.2.0-beta.1 — motor ligado ao radio-core (PlayoutEngine +
+          Play It! 0.2.0 — motor ligado ao radio-core (PlayoutEngine +
           Symphonia, fallback ffmpeg para Opus/WMA) ·{" "}
           {infoCore || "radio-core: por ligar"} · Offline por defeito
         </footer>
@@ -2017,7 +2017,7 @@ export default function App() {
       </main>
 
       <footer className="rodape">
-        Play It! 0.2.0-beta.1 — motor ligado ao radio-core (PlayoutEngine +
+        Play It! 0.2.0 — motor ligado ao radio-core (PlayoutEngine +
         Symphonia, fallback ffmpeg para Opus/WMA) ·{" "}
         {infoCore || "radio-core: por ligar"} · Offline por defeito
       </footer>

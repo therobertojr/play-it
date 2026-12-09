@@ -19,9 +19,9 @@ Cada versão (`v0.2.0-beta.1`, …) tem:
 |---|---|
 | `HitmoAudioSuite-0.2.0-beta.1-Windows-x64.exe` | **Instalador unificado do Windows** — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais) |
 | `hitmo-audio-suite-0.2.0-beta.1-linux.tar.gz` | **Pacote unificado do Linux** — os 3 `.deb` + o script de instalação |
-| `Play It!_0.2.0-beta.1_x64_pt-BR.msi` | Instalador individual do Play It! (Windows) |
-| `Make It!_0.2.0-beta.1_x64_pt-BR.msi` | Instalador individual do Make It! (Windows) |
-| `Record It!_0.2.0-beta.1_x64_pt-BR.msi` | Instalador individual do Record It! (Windows) |
+| `Play It!_0.2.0_x64_pt-BR.msi` | Instalador individual do Play It! (Windows) |
+| `Make It!_0.2.0_x64_pt-BR.msi` | Instalador individual do Make It! (Windows) |
+| `Record It!_0.2.0_x64_pt-BR.msi` | Instalador individual do Record It! (Windows) |
 
 Os instaladores individuais também estão nas Releases dos seus próprios
 repositórios (`make-it`, `record-it`); os `.deb` individuais estão nas
@@ -113,7 +113,7 @@ cada pacote `.msi`/`.deb` como recurso. Ver também
 Se só quiser um programa (por exemplo, só o Play It! no PC do ar),
 descarregue só o `.msi` (Windows) ou o `.deb` (Linux) dele na tabela
 acima e instale-o diretamente. No Linux: `sudo apt install -y
-./play-it_0.2.0-beta.1_amd64.deb`.
+./play-it_0.2.0_amd64.deb`.
 
 ## Como o instalador unificado é gerado (para quem mantém o projeto)
 
