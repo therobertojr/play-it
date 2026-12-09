@@ -27,8 +27,11 @@ Um spot chega à redação — por e-mail, por WhatsApp, numa pen. O
 produtor não deve ter de abrir o Play It! no PC do ar, copiar o ficheiro
 à mão e decorar o código: basta **botão direito no áudio →
 “Registrar no Play It!”**. O ficheiro vai para a pasta de entrada do PC
-do ar, é auto-indexado e recebe o próximo código numérico — pronto a
-entrar no mapa do dia (`06:00 VH, 55, …`).
+do ar, recebe o próximo código numérico — pronto a entrar no mapa do
+dia (`06:00 VH, 55, …`) — e fica à espera de indexação: o Play It!
+importa-o quando o operador carrega o mapa do dia ou usa a importação
+de sidecars no Gestor. Ainda não há vigilância automática da pasta de
+entrada (Fase 1 do plano de execução, achado AU-A11).
 
 O utilitário chama-se **Registrar** (o mesmo binário do Play It!, com
 flags de linha de comando — não é um executável à parte nesta fase).
@@ -57,6 +60,14 @@ não há registo — há scripts do gestor de ficheiros.
 play-it --install
 ```
 
+> **Primeiro arranque (NF-A1):** já não é preciso correr este comando
+> à mão depois de instalar — o Play It! regista o menu sozinho no
+> primeiro arranque (e repara-o se o executável mudar de sítio). O
+> comando continua a existir para o passo manual (se o menu faltar)
+> e para PCs de redação onde só se quer o Registrar, sem abrir a
+> janela. O instalador (`.deb`/`.msi`) não regista o menu: o
+> `postinst` corre como root e escreveria na `$HOME` do root.
+
 O que o comando faz — escreve um verbo estático **por utilizador**
 (`HKEY_CURRENT_USER`, sem precisar de admin) para cada extensão de áudio
 (`.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.flac`):
@@ -64,8 +75,14 @@ O que o comando faz — escreve um verbo estático **por utilizador**
 ```
 HKCU\Software\Classes\SystemFileAssociations\.mp3\shell\RegistrarPlayIt
   (valor por defeito) = "Registrar no Play It!"
-  \command\(valor por defeito) = "\"C:\Program Files\PlayIt\play-it.exe\" register "%1""
+  \command\(valor por defeito) = "\"C:\Program Files\Play It!\play-it.exe\" --register "%1""
 ```
+
+> O caminho acima é o da instalação individual (`.msi`). Com o
+> instalador unificado, o executável fica em
+> `C:\Program Files\Automação de Rádio\Play It!\play-it.exe`. O
+> comando `play-it --install` usa sempre o caminho do executável
+> atual — não é preciso editar o registo à mão.
 
 Estrutura da chave (o verbo `RegistrarPlayIt` com o texto
 “Registrar no Play It!” e a subchave `command` com o executável e o
@@ -74,7 +91,7 @@ Estrutura da chave (o verbo `RegistrarPlayIt` com o texto
 | Chave | Valor |
 |---|---|
 | `…\.mp3\shell\RegistrarPlayIt` (por defeito) | `Registrar no Play It!` |
-| `…\.mp3\shell\RegistrarPlayIt\command` (por defeito) | `"C:\Program Files\PlayIt\play-it.exe" register "%1"` |
+| `…\.mp3\shell\RegistrarPlayIt\command` (por defeito) | `"C:\Program Files\Play It!\play-it.exe" --register "%1"` |
 
 O mesmo repete-se para `.wav`, `.ogg`, `.opus`, `.m4a` e `.flac`.
 
@@ -95,7 +112,7 @@ HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.mp3\shell\RegistrarPl
     (Default)    REG_SZ    Registrar no Play It!
 
 HKEY_CURRENT_USER\Software\Classes\SystemFileAssociations\.mp3\shell\RegistrarPlayIt\command
-    (Default)    REG_SZ    "C:\Program Files\PlayIt\play-it.exe" register "%1"
+    (Default)    REG_SZ    "C:\Program Files\Play It!\play-it.exe" --register "%1"
 ```
 
 ### 3.3 Ressalva Windows 11 — menu clássico, não o menu compacto
@@ -134,7 +151,7 @@ Conteúdo (gerado pelo instalador, com o caminho real do executável):
 ```sh
 #!/bin/sh
 # Registrar no Play It!
-"/usr/bin/play-it" register "$@"
+"/usr/bin/play-it" --register "$@"
 ```
 
 O script fica com permissão de execução (`chmod 755`). Depois: botão
@@ -155,7 +172,7 @@ Actions=registrarPlayIt
 [Desktop Action registrarPlayIt]
 Name=Registrar no Play It!
 Icon=audio-x-generic
-Exec="/usr/bin/play-it" register %F
+Exec="/usr/bin/play-it" --register %F
 ```
 
 Depois: botão direito num áudio → **“Registrar no Play It!”**.
@@ -173,7 +190,7 @@ automaticamente quando detetar o gestor de ficheiros.
 
 1. O utilizador clica em **“Registrar no Play It!”** num áudio
    (ex.: `spot novo cliente.mp3` na pasta de Downloads).
-2. O sistema corre: `play-it register "C:\Users\...\spot novo cliente.mp3"`
+2. O sistema corre: `play-it --register "C:\Users\...\spot novo cliente.mp3"`
    (o `%1` é o caminho do ficheiro clicado).
 3. O Registrar copia o ficheiro para a **pasta de entrada do PC do ar**:
    - Por defeito: `~/Radio/Entrada/` (`%USERPROFILE%\Radio\Entrada\`).
@@ -219,19 +236,20 @@ uma cópia em MP3 192 kbps / WAV na pasta do acervo.
 
 ## 6. Se o PC do ar estiver desligado
 
-O ficheiro **fica em fila local** — isto é, fica na pasta de entrada
-(ou na pasta local configurada) e é reenviado/indexado quando a rede
-voltar e o PC do ar ligar. Nada se perde: o Registrar copia sempre
-primeiro para um sítio seguro e só depois o Play It! indexa.
+O ficheiro **fica na pasta de entrada** (ou na pasta local
+configurada) à espera de indexação — nada se perde. Quando o PC do
+ar ligar, o Play It! importa-o ao carregar o mapa do dia ou pela
+importação de sidecars no Gestor. Não há reenvio automático nem
+vigilância da pasta de entrada nesta fase (Fase 1 do plano de
+execução, achado AU-A11).
 
 Na prática:
 
 - Se a `PLAYIT_ENTRADA` for a partilha `\\PC-DO-AR\Radio\Entrada\` e
   o PC do ar estiver desligado, a cópia falha — nesse caso o Registrar
   mostra o erro e o utilizador volta a tentar quando o PC ligar, ou
-  configura a entrada local (`~/Radio/Entrada/`) como fila local e
-  deixa a sincronização para quando a rede voltar (fluxo a detalhar
-  quando a sincronização LAN existir).
+  configura a entrada local (`~/Radio/Entrada/`) e deixa o ficheiro
+  à espera de indexação (fluxo acima).
 
 ---
 

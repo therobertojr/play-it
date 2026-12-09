@@ -167,8 +167,8 @@ Estrutura recomendada (guia §7) — cria-a antes do primeiro uso:
 ├── Textos/         ← textos ao vivo (.rtf / .txt)
 ├── Mapas/          ← mapas comerciais do dia: 2026-12-08-seg.txt
 ├── Grades/         ← grades musicais (Grade-Semanal/seg.txt … dom.txt)
-├── Entrada/        ← pasta vigiada: o Registrar copia para aqui
-└── Gravacoes/      ← gravações do Record It! (futuro)
+├── Entrada/        ← pasta de entrada: o Registrar copia para aqui
+└── Gravacoes/      ← gravações do Record It!
 ```
 
 No Windows, `~/Radio/` é `%USERPROFILE%\Radio\` (ex.:
@@ -231,8 +231,11 @@ Caused by: Unable to update https://github.com/therobertojr/radio-core
 Caused by: object not found - no match for id (...)
 ```
 
-**Causa:** o repositório `radio-core` ainda não existe (ou não é
-público) no GitHub. **Correção:** usa o `radio-core` local por `path`
+**Causa:** o repositório `radio-core` não foi encontrado no URL
+usado (URL errado, repo privado noutra conta, ou sem rede). Os 4
+repos são públicos desde 08/12/2026
+(`github.com/therobertojr/radio-core`). **Correção:** confirme o URL
+no `Cargo.toml`; como recurso, usa o `radio-core` local por `path`
 quando ele existir ao lado (ver `README.md` §8):
 
 ```toml

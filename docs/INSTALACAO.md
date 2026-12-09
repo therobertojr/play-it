@@ -106,8 +106,13 @@ ffmpeg -version
 ### 2.5 Tauri no Windows — nada a instalar à parte
 
 No Windows, o Tauri usa o **WebView2** (Edge), que já vem com o
-Windows 10/11 atualizado. Se o WebView2 não estiver instalado, o
-instalador `.msi` do Play It! instala-o (é um pré-requisito do pacote).
+Windows 10/11 atualizado. O instalador `.msi` do Play It! traz o
+bootstrapper do WebView2 embutido (`webviewInstallMode:
+embedBootstrapper`): se o WebView2 não estiver instalado, o instalador
+descarrega o runtime da Microsoft nessa altura — é preciso internet
+nesse momento. Num PC sem internet e sem WebView2, instale antes o
+runtime "Evergreen" a partir de outro PC:
+<https://developer.microsoft.com/microsoft-edge/webview2/>.
 
 ---
 
@@ -235,12 +240,11 @@ repos/
 └── record-it/     ← gravação de censura + relatórios de auditoria
 ```
 
-> **Nota:** à data deste scaffold (08/12/2026), só o `play-it` existe
-> localmente e o `radio-core` ainda não foi publicado no GitHub. Se o
-> `git clone` do `radio-core` falhar com `repository not found`, é
-> esperado: segue com o `play-it` sozinho (a UI corre com dados de
-> exemplo) e repete o clone quando o core for publicado. Ver
-> `docs/EXECUCAO.md` — “O que não foi verificado neste scaffold”.
+> **Nota:** os 4 repositórios existem e são públicos no GitHub
+> desde 08/12/2026
+> (`github.com/therobertojr/radio-core`, `play-it`, `make-it`,
+> `record-it`). Se um `git clone` falhar com `repository not found`,
+> confirme o URL e a rede — não é o estado esperado.
 
 Depois de clonar o `play-it`, instala as dependências JS:
 
@@ -315,7 +319,7 @@ Se `npm run build` passar, o frontend está pronto. O passo seguinte
 | `node --version` mostra v18 ou inferior | Node antigo do `apt`/do sistema | Reinstala pelo NodeSource (§3.4) ou pelo instalador LTS (§2.3) |
 | `npm ci` falha: `package-lock.json` em falta | O lockfile não foi gerado | Corre `npm install` uma vez (gera o lockfile) e depois `npm ci` |
 | `cargo build` falha: `webkit2gtk` / `pkg-config` | Dependências Tauri em falta (Linux) | Instala os pacotes do §3.3 e volta a correr |
-| `git clone` do radio-core: `repository not found` | O core ainda não foi publicado | Esperado nesta fase — ver §4, nota |
+| `git clone` do radio-core: `repository not found` | URL errado ou sem rede — os 4 repos são públicos desde 08/12/2026 | Confirme o URL (`github.com/therobertojr/radio-core`) e a rede |
 | `ffmpeg: command not found` | FFmpeg não instalado / fora do `PATH` | §2.4 (Windows) ou §3.5 (Linux) |
 | Build Tools em falta (Windows) | Rust precisa do compilador C da Microsoft | Instala o Visual Studio 2022 Build Tools com “Desenvolvimento para desktop com C++” (§2.2) |
 

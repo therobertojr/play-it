@@ -218,7 +218,7 @@ Decisões já tomadas (guia §3.1, §11.2) para o Prompt 2:
 - **Saída:** `cpal` (WASAPI no Windows, ALSA/PulseAudio/PipeWire no
   Linux), um dispositivo por tipo (música / comercial / CUE / trilha).
 - **Decodificação:** Symphonia primeiro (MP3, FLAC, AAC-LC, Vorbis, WAV,
-  MP4/M4A) + FFmpeg (LGPL, só decoders) ou `libopus` para **Opus (áudio
+  MP4/M4A) + FFmpeg (GPLv3, só decoders) ou `libopus` para **Opus (áudio
   do WhatsApp) e WMA**.
 - **DSP:** crossfade, fade-in/out, ReplayGain, detector de silêncio,
   limiter no master — fora do callback.
