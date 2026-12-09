@@ -124,14 +124,16 @@ export default function NoAr({
       : 0;
   const selo = estado.emergencia_ativa
     ? "● EMERGÊNCIA"
-    : estado.pausado
-      ? "PAUSADO"
-      : estado.tocando
-        ? "● NO AR"
-        : "○ PARADO";
+    : estado.pausa_manual
+      ? "❚❚ PAUSA MANUAL"
+      : estado.pausado
+        ? "PAUSADO"
+        : estado.tocando
+          ? "● NO AR"
+          : "○ PARADO";
   const classeSelo = estado.emergencia_ativa || estado.tocando
     ? ""
-    : estado.pausado
+    : estado.pausa_manual || estado.pausado
       ? "pausado"
       : "parado";
 
@@ -190,6 +192,21 @@ export default function NoAr({
           Silêncio: {(estado.silencio_ms / 1000).toFixed(1)} s
           {estado.emergencia_ativa ? " — lista de emergência ativa." : "."}
         </p>
+      )}
+      {estado.pausa_manual && (
+        <p className="aviso" style={{ marginTop: 8 }}>
+          Pausa manual — a programação está parada (silêncio) até a pausa
+          ser pulada (Pular). Tocar não fura a pausa.
+        </p>
+      )}
+      {estado.avisos_agenda && estado.avisos_agenda.length > 0 && (
+        <div style={{ marginTop: 8 }}>
+          {estado.avisos_agenda.map((aviso, i) => (
+            <p key={i} className="aviso" style={{ marginTop: 4 }}>
+              {aviso}
+            </p>
+          ))}
+        </div>
       )}
       <div className="acoes">
         <button

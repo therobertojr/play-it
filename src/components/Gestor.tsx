@@ -17,7 +17,10 @@
 // - Remover só remove o cadastro: os ficheiros no disco ficam intactos.
 // - O código é sugerido a partir do título e pode ser editado; vale a
 //   mesma validação dos códigos personalizáveis (A–Z0–9, máx. 10,
-//   sem colidir com VH/VHC/HC/TEMP nem com códigos existentes).
+//   sem colidir com códigos existentes) — com uma excepção (P0-8):
+//   um código reservado é aceite quando corresponde à categoria da
+//   pasta (Hora Certa → HC; vinhetas → VH/VHC); TEMP continua sempre
+//   proibido.
 // - Os ícones vêm da pasta `Icones` da pasta base da rádio — é preciso
 //   criar a pasta e lá pôr os ficheiros de imagem (.png, .ico, .svg).
 // - Persistência em `pastas.json` na pasta base, o mesmo ficheiro que
@@ -72,6 +75,30 @@ export const CATEGORIAS: CategoriaPasta[] = [
 ];
 
 const RESERVADOS = ["VH", "VHC", "HC", "TEMP"];
+
+/**
+ * Códigos reservados que podem ser código de pasta quando correspondem
+ * à categoria (P0-8, opção A). A definição canónica da regra vive em
+ * `radio-core/src/codigos.rs`
+ * (`codigo_reservado_permitido_para_categoria`); esta tabela
+ * espelha-a — não há pacote TypeScript partilhado entre o Play It! e
+ * o Make It!, por isso a regra vive duplicada nos dois (o Cadastro de
+ * Pastas do Make It! tem a mesma tabela, com um comentário a apontar
+ * para aqui). Sem a excepção, o Gestor recusava o código `HC` da
+ * pasta padrão de Hora Certa que o próprio Play It! cria.
+ */
+const RESERVADOS_PERMITIDOS_POR_CATEGORIA: Record<string, string[]> = {
+  hora_certa: ["HC"],
+  vinheta: ["VH", "VHC"],
+};
+
+/** `true` se o código reservado pode ser o código de uma pasta desta
+ * categoria (P0-8). `TEMP` nunca é permitido: a temperatura foi
+ * descontinuada e nenhuma categoria actual o usa. */
+function codigoReservadoPermitido(codigo: string, categoria?: string): boolean {
+  if (!categoria) return false;
+  return (RESERVADOS_PERMITIDOS_POR_CATEGORIA[categoria] ?? []).includes(codigo);
+}
 
 /**
  * Aviso na criação (AU-M35): estes tipos de pasta ainda não são
@@ -220,12 +247,17 @@ export function validarCodigo(
   codigo: string,
   pastas: PastaRegistada[],
   codigoAtual?: string,
+  categoria?: string,
 ): string | null {
   const limpo = codigo.trim().toUpperCase();
   if (!/^[A-Z0-9]{1,10}$/.test(limpo)) {
     return "O código tem de ter 1 a 10 caracteres, só letras A–Z e números 0–9.";
   }
-  if (codigoAtual !== limpo && RESERVADOS.includes(limpo)) {
+  if (
+    codigoAtual !== limpo &&
+    RESERVADOS.includes(limpo) &&
+    !codigoReservadoPermitido(limpo, categoria)
+  ) {
     return `O código ${limpo} é reservado (VH, VHC, HC, TEMP) — escolha outro.`;
   }
   if (
@@ -327,7 +359,7 @@ export default function Gestor({
     const codigoFinal = (codigoEditado ? codigo : sugerirCodigo(titulo))
       .trim()
       .toUpperCase();
-    const problema = validarCodigo(codigoFinal, pastas, editando ?? undefined);
+    const problema = validarCodigo(codigoFinal, pastas, editando ?? undefined, categoria);
     if (problema) {
       setErro(problema);
       return;

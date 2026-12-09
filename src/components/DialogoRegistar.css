@@ -1,0 +1,158 @@
+/* Diálogo interactivo do Registrar (P0-7): cartão centrado sobre um
+   fundo escurecido, por cima da janela principal. Segue as variáveis
+   de tema e os padrões de formulário da app (.gestor-form, .botao). */
+
+.dialogo-registar-fundo {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(16, 24, 40, 0.45);
+}
+
+.dialogo-registar {
+  width: min(520px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  background: var(--fundo-painel);
+  color: var(--texto);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  box-shadow: var(--elevacao-3);
+  padding: 16px;
+}
+
+.dialogo-registar-cabecalho {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dialogo-registar-cabecalho h2 {
+  margin: 0;
+  font-size: 17px;
+}
+
+.dialogo-registar-descricao {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--texto-fraco);
+}
+
+.dialogo-registar-aviso {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--amarelo);
+}
+
+.dialogo-registar-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 16px;
+}
+
+.dialogo-registar-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--texto-fraco);
+}
+
+.dialogo-registar-form input,
+.dialogo-registar-form select {
+  background: var(--fundo-painel-2);
+  border: 1px solid var(--borda);
+  border-radius: 8px;
+  padding: 7px 10px;
+  color: var(--texto);
+}
+
+.dialogo-registar-ficheiro {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.dialogo-registar-ficheiro-nome {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  color: var(--texto);
+}
+
+.dialogo-registar-validade {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.dialogo-registar-ajuda {
+  margin: 0;
+  font-size: 12px;
+  color: var(--texto-fraco);
+}
+
+.dialogo-registar-erro {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--md-error);
+}
+
+.dialogo-registar-acoes {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.dialogo-registar-confirmacao {
+  margin: 12px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--verde);
+}
+
+.dialogo-registar-resultado {
+  margin: 12px 0 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.dialogo-registar-resultado > div {
+  display: grid;
+  grid-template-columns: 150px 1fr;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.dialogo-registar-resultado dt {
+  color: var(--texto-fraco);
+  font-size: 12px;
+}
+
+.dialogo-registar-resultado dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialogo-registar-codigo {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--destaque);
+}
+
+.dialogo-registar-caminho {
+  font-size: 12px;
+  color: var(--texto-fraco);
+}

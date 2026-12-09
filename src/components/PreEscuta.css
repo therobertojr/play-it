@@ -1,0 +1,56 @@
+/* Pré-escuta (CUE, P0-6) — ouvir um ficheiro sem ir ao ar.
+ *
+ * Reutiliza os tokens do tema Material (var(--...)) e as classes
+ * base (.botao-mini, .aviso): nada de cores fixas, para o painel
+ * continuar legível nos quatro temas.
+ */
+
+/* Botão "Escuta" nas linhas da fila e da lista de ficheiros. */
+.botao-escuta {
+  flex-shrink: 0;
+}
+
+/* A linha que está a tocar na pré-escuta. */
+.linha-a-escutar {
+  outline: 2px solid var(--amarelo);
+  outline-offset: -2px;
+}
+
+/* Secção da pré-escuta no painel de áudio. */
+.pre-escuta-config {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--borda);
+}
+
+.pre-escuta-config label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.pre-escuta-config select {
+  max-width: 420px;
+}
+
+/* "A tocar na pré-escuta: <título> (m:ss / m:ss) [Parar]". */
+.pre-escuta-estado {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 13px;
+}
+
+.pre-escuta-estado .selo-cue {
+  background: var(--amarelo);
+  color: #000;
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 11px;
+  font-weight: 700;
+}

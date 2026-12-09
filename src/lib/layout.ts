@@ -45,6 +45,12 @@ export interface LayoutPrefs {
   /** Quantos áudios já executados mostrar na Fila (0–20). */
   executadosVisiveis: number;
   /**
+   * Espaço = Passar (P0-2): com `true` (omissão), a barra de espaços
+   * avança para o próximo áudio; com `false`, o Espaço não faz nada
+   * (o operador usa o botão Pular). Desliga-se no Menu da Toolbar.
+   */
+  espacoPassar: boolean;
+  /**
    * Quantas horas no futuro mostrar na Fila (1–24). O controle
    * está escondido (AU-A12) até o motor indicar a hora de cada
    * item — o valor fica guardado para o agendador o voltar a usar.
@@ -74,6 +80,7 @@ export const LAYOUT_OMISSAO: LayoutPrefs = {
   ocultos: [],
   travado: false,
   executadosVisiveis: 5,
+  espacoPassar: true,
   horasFuturo: 6,
   volumes: {},
   loops: {},
@@ -109,6 +116,7 @@ export function normalizarLayout(parcial: Partial<LayoutPrefs>): LayoutPrefs {
       20,
       LAYOUT_OMISSAO.executadosVisiveis,
     ),
+    espacoPassar: parcial.espacoPassar !== false,
     horasFuturo: limitar(
       parcial.horasFuturo ?? LAYOUT_OMISSAO.horasFuturo,
       1,

@@ -1,0 +1,85 @@
+/* Fila — botão "＋ Pausa" e alvo do largar (itens 2 e 3 do feedback
+ * v0.1.0). Não mexer em styles.css (outro agente trabalha nele). */
+
+.fila-cabecalho {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fila-cabecalho h2 {
+  margin: 0;
+}
+
+.fila-botao-pausa {
+  flex-shrink: 0;
+  font-weight: 700;
+}
+
+/* Linha vermelha de largada (P0-1): marca a posição de inserção
+ * por onde o rato passa — entre duas linhas da fila, ou no fim
+ * dela. Vale para o arrasto interno (reordenar) e para o externo
+ * (pausa, pasta, botão dos Spaces, ficheiro das Pastas). */
+li.linha-vermelha-largar,
+div.linha-vermelha-largar {
+  list-style: none;
+  height: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-top: 3px solid var(--no-ar);
+}
+
+li.linha-vermelha-largar::before {
+  content: "";
+}
+
+/* Linha seleccionada na fila (P0-2/P0-4): é a que o Delete remove. */
+.linha-selecionada {
+  background: color-mix(in srgb, var(--destaque) 12%, transparent);
+  outline: 1px solid var(--destaque);
+  outline-offset: -1px;
+}
+
+/* Botão X de remover por linha (P0-4). */
+.fila-remover {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-weight: 700;
+  color: var(--no-ar);
+}
+
+/* Menu de contexto mínimo da fila (P0-4): só "Remover". Posição
+ * fixa nas coordenadas do clique (botão direito). */
+.menu-contexto-fila {
+  position: fixed;
+  z-index: 100;
+  min-width: 140px;
+  padding: 4px;
+  background: var(--fundo-painel);
+  border: 1px solid var(--borda);
+  border-radius: var(--raio);
+  box-shadow: var(--elevacao-3);
+}
+
+.menu-contexto-fila button {
+  display: flex;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--texto);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-contexto-fila button:hover,
+.menu-contexto-fila button:focus-visible {
+  background: var(--fundo-painel-2);
+  outline: none;
+}

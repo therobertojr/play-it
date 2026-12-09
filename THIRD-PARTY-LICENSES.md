@@ -1,4 +1,4 @@
-# Licenças de terceiros
+﻿# Licenças de terceiros
 
 A suíte de automação de rádio é distribuída sob a licença MIT (ver
 `LICENSE`, copyright Roberto Oliveira de Lima Junior). Os componentes

@@ -5,8 +5,8 @@
 #
 # Uso (na pasta com os ficheiros descarregados):
 #   chmod +x instalar-suite.sh
-#   ./instalar-suite.sh            # instala a versão 0.1.0
-#   ./instalar-suite.sh 0.1.0      # o mesmo, com a versão explícita
+#   ./instalar-suite.sh            # instala a versão 0.2.0-beta.1
+#   ./instalar-suite.sh 0.2.0-beta.1  # o mesmo, com a versão explícita
 #
 # O que faz: instala os 3 .deb com o `apt` (que resolve as dependências
 # de sistema do Tauri) e confirma que os 3 programas ficaram instalados.
@@ -23,7 +23,7 @@
 
 set -euo pipefail
 
-VERSAO="${1:-0.1.0}"
+VERSAO="${1:-0.2.0-beta.1}"
 PASTA="$(cd "$(dirname "$0")" && pwd)"
 
 DEBS=(
@@ -32,7 +32,7 @@ DEBS=(
   "record-it_${VERSAO}_amd64.deb"
 )
 
-echo "Automação de Rádio ${VERSAO} — instalação no Linux"
+echo "Hitmo Audio Suite ${VERSAO} — instalação no Linux"
 echo
 
 for deb in "${DEBS[@]}"; do

@@ -274,7 +274,8 @@ mod tests {
             "BLOCO 06:00-09:00 | PASTA=Musicas | REGRA=sorteio\nBLOCO 22:00-06:00 | PASTA=Musicas | REGRA=sequencial\n",
         )
         .unwrap();
-        let (agenda, blocos, itens_fixos, avisos) = agenda_da_grade(&caminho, &RegistroCodigos::padrao(), "2026-12-08").expect("agenda");
+        let (agenda, blocos, itens_fixos, avisos) =
+            agenda_da_grade(&caminho, &RegistroCodigos::padrao(), "2026-12-08").expect("agenda");
         assert!(avisos.is_empty());
         assert_eq!(blocos.len(), 2);
         assert!(itens_fixos.is_empty());
@@ -381,8 +382,7 @@ mod tests {
         assert_eq!(itens_fixos[0].items.len(), 2);
         // Sem registro, o mesmo item fixo é descartado (1 aviso).
         let (_agenda, _blocos, itens_fixos, avisos) =
-            agenda_da_grade(&caminho, &RegistroCodigos::padrao(), "2026-12-08")
-                .expect("agenda");
+            agenda_da_grade(&caminho, &RegistroCodigos::padrao(), "2026-12-08").expect("agenda");
         assert_eq!(avisos.len(), 1);
         assert_eq!(itens_fixos[0].items.len(), 1, "só o 55 fica");
         let _ = std::fs::remove_dir_all(&base);

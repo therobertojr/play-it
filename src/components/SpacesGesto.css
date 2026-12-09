@@ -1,0 +1,72 @@
+/* Spaces — botão "Pausa" fixo e gesto de volume no botão (itens 2, 3
+ * e 4 do feedback v0.1.0). Não mexer em styles.css (outro agente
+ * trabalha nele). */
+
+/* Linha própria do botão "Pausa", por cima da grelha. */
+.spaces-pausa-linha {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.botao-spaces-pausa {
+  background: var(--pausa);
+  color: #fff;
+  border: 1px dashed rgba(255, 255, 255, 0.7);
+  border-radius: var(--raio);
+  padding: 8px 14px;
+  font-weight: 700;
+  cursor: grab;
+}
+
+.botao-spaces-pausa:active {
+  cursor: grabbing;
+}
+
+.botao-spaces-pausa:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.spaces-pausa-dica {
+  color: var(--texto-fraco);
+  font-size: 12px;
+}
+
+/* O botão da grelha é arrastável (largar na fila) e recebe o gesto
+ * de volume por ponteiro: sem `touch-action: none`, o arrasto
+ * vertical seria lido como rolagem em ecrãs tácteis. */
+.botoneira-grade .botao-botoneira {
+  position: relative;
+  touch-action: none;
+  cursor: grab;
+}
+
+.botoneira-grade .botao-botoneira:active {
+  cursor: grabbing;
+}
+
+/* Valor do volume em cima do botão, só durante o gesto. */
+.spaces-volume-indicador {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  font-weight: 800;
+  color: #fff;
+  background: rgba(0, 0, 0, 0.45);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* Volume do botão, sempre visível ao lado do Loop (substitui o
+ * slider removido). */
+.spaces-volume-valor {
+  font-weight: 700;
+  color: var(--texto);
+  min-width: 4ch;
+  text-align: right;
+}

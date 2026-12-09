@@ -1,0 +1,46 @@
+/* Lista de ficheiros da pasta (P0-1) — dentro do painel Pastas. */
+
+.lista-ficheiros-cabecalho {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.lista-ficheiros-caminho {
+  display: block;
+  margin: 6px 0;
+  color: var(--texto-fraco);
+  word-break: break-all;
+}
+
+.lista-ficheiros-lista .ficheiro-item {
+  cursor: grab;
+  align-items: center;
+}
+
+.lista-ficheiros-lista .ficheiro-item:active {
+  cursor: grabbing;
+}
+
+.ficheiro-nome {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ficheiro-codigo {
+  color: var(--texto-fraco);
+}
+
+.ficheiro-duracao {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+  color: var(--texto-fraco);
+}
+
+.lista-ficheiros-nota {
+  color: var(--texto-fraco);
+  font-size: 12px;
+  margin: 8px 0 0;
+}

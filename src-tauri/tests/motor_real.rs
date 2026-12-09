@@ -7,9 +7,7 @@
 
 use play_it::audio::{renderizar_offline, DecodificadorComFallback};
 use radio_core::Decodificador;
-use radio_core::{
-    EngineConfig, FsFileStore, Pastas, PlayoutEngine, RegistroCodigos, Resolver,
-};
+use radio_core::{EngineConfig, FsFileStore, Pastas, PlayoutEngine, RegistroCodigos, Resolver};
 use std::path::PathBuf;
 
 /// Relógio fixo para os testes: o mapa de exemplo é das 06:00 às

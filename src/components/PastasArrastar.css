@@ -1,0 +1,10 @@
+/* Pastas — pastas arrastáveis para a fila (item 3 do feedback
+ * v0.1.0). Não mexer em styles.css (outro agente trabalha nele). */
+
+.pasta-arrastavel {
+  cursor: grab;
+}
+
+.pasta-arrastavel:active {
+  cursor: grabbing;
+}
