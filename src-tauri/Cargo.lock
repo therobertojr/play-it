@@ -2840,7 +2840,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "radio-core"
 version = "0.2.0"
-source = "git+https://github.com/therobertojr/radio-core?branch=main#4110799bb9d444877eec9e7e12de5cb8a66262c3"
+source = "git+https://github.com/therobertojr/radio-core?branch=main#62a437d5611330308b489a8d8add455ec2f303e9"
 dependencies = [
  "argon2",
  "md-5",
