@@ -30,6 +30,16 @@ name: Release — Instalador unificado
 # Se uma Release trouxer mais do que um .msi/.deb por app com o nome
 # exato, o workflow falha em vez de adivinhar.
 #
+# DUAS VERSÕES (v0.2.0-beta.1): a VERSÃO DA TAG é a tag sem "v"
+# (`0.2.0-beta.1`) — dá o nome ao .exe unificado, ao .tar.gz e ao
+# título da Release; a VERSÃO DA APP é a tag sem o sufixo pré-release
+# (`0.2.0`) — é a que o CI usa nos nomes dos .msi/.deb (o MSI/WiX
+# rejeita pré-release não numérico — precedente v0.1.0) e a que fica
+# no DisplayVersion do instalador. A versão da app é DERIVADA da tag
+# (cortar a partir do primeiro `-`); nunca é escrita à mão neste
+# ficheiro, por isso a próxima versão não exige edição manual. Uma
+# tag sem pré-release (ex.: `v0.3.0`) dá versão da app igual à da tag.
+#
 # Limitação conhecida: o GITHUB_TOKEN só tem acesso ao repositório onde
 # o workflow corre, por isso o download dos instaladores das outras
 # apps exige que os repositórios estejam públicos (é o plano: a suíte
@@ -60,17 +70,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Calcular versão sem "v" (DOC-B3)
-        # O artefato real do NSIS é `HitmoAudioSuite-<versão>-Windows-x64.exe`
-        # (sem "v": `OutFile "HitmoAudioSuite-${VERSION}-Windows-x64.exe"` no
-        # .nsi, com VERSION sem "v"); as notas da Release escreviam
-        # `HitmoAudioSuite-${{ env.TAG }}-…` (= `…-v0.2.0-beta.1-…`), um nome que
-        # não existe. A versão sem "v" vai para o GITHUB_ENV e é usada
-        # nos nomes de ficheiro dos dois `body:` abaixo.
+      - name: Calcular versões (app e tag)
+        # Duas versões (ver o cabeçalho): VERSAO_TAG é a tag sem "v"
+        # (`0.2.0-beta.1`) — nome do .exe/.tar.gz e título da Release;
+        # VERSAO_APP é a tag sem o sufixo pré-release (`0.2.0`) — a
+        # versão que o CI usa nos nomes dos .msi/.deb. Uma tag sem
+        # pré-release dá VERSAO_APP = VERSAO_TAG.
         shell: pwsh
         run: |
-          $versao = $env:TAG.TrimStart("v")
-          "VERSAO=$versao" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          $versaoTag = $env:TAG.TrimStart("v")
+          $versaoApp = ($versaoTag -split '-')[0]
+          "VERSAO_TAG=$versaoTag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "VERSAO_APP=$versaoApp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Descarregar os 3 .msi das Releases das apps
         env:
@@ -80,11 +91,11 @@ jobs:
         run: |
           # Cada .msi é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o NSIS espera (AU-M4):
-          # "<Programa>_<versão>_x64_pt-BR.msi". O download é pelo nome
+          # "<Programa>_<versão da app>_x64_pt-BR.msi". O download é pelo nome
           # exato do .msi do CI (que já é o nome canónico): o glob
           # "*.msi" apanhava também os .msi republicados na Release da
           # suíte e o passo falhava a contar mais do que um num re-run.
-          $versao = $env:TAG.TrimStart("v")
+          $versaoApp = $env:VERSAO_APP
           $apps = @(
             @{ Repo = "therobertojr/play-it";   Nome = "Play It!" },
             @{ Repo = "therobertojr/make-it";   Nome = "Make It!" },
@@ -94,7 +105,7 @@ jobs:
             $dir = "instalador/windows/tmp-$($app.Nome)"
             $ok = $false
             for ($t = 1; $t -le 30; $t++) {
-              gh release download $env:TAG --repo $app.Repo --pattern "$($app.Nome)_${versao}_x64_pt-BR.msi" --dir $dir --clobber
+              gh release download $env:TAG --repo $app.Repo --pattern "$($app.Nome)_${versaoApp}_x64_pt-BR.msi" --dir $dir --clobber
               if ($LASTEXITCODE -eq 0) { $ok = $true; break }
               Write-Host "À espera dos instaladores de $($app.Repo) (tentativa $t/30)..."
               Start-Sleep -Seconds 60
@@ -108,7 +119,7 @@ jobs:
               Write-Error "Esperava exatamente 1 .msi de $($app.Repo); encontrei $($msi.Count)."
               exit 1
             }
-            $canonico = "$($app.Nome)_${versao}_x64_pt-BR.msi"
+            $canonico = "$($app.Nome)_${versaoApp}_x64_pt-BR.msi"
             Move-Item $msi[0].FullName "instalador/windows/$canonico"
             Remove-Item -Recurse -Force $dir
             Write-Host "  $($app.Repo) -> $canonico"
@@ -120,10 +131,9 @@ jobs:
       - name: Gerar o instalador unificado
         shell: pwsh
         run: |
-          $versao = $env:TAG.TrimStart("v")
           $makensis = "C:\Program Files (x86)\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) { $makensis = "makensis" }
-          & $makensis /DVERSION=$versao instalador/windows/automacao-radio.nsi
+          & $makensis /DAPPVERSION=$env:VERSAO_APP /DTAGVERSION=$env:VERSAO_TAG instalador/windows/automacao-radio.nsi
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem instalador/windows/*.exe | ForEach-Object { Write-Host "  $($_.Name)" }
 
@@ -135,9 +145,9 @@ jobs:
           body: |
             Instalador unificado do Hitmo Audio Suite ${{ env.TAG }}.
 
-            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO_TAG }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
 
-            **Linux:** `hitmo-audio-suite-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+            **Linux:** `hitmo-audio-suite-${{ env.VERSAO_TAG }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
 
             Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
           files: |
@@ -153,10 +163,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Calcular versão sem "v" (DOC-B3)
+      - name: Calcular versões (app e tag)
         # Ver o passo homónimo no job windows: os nomes de ficheiro
-        # nas notas usam a versão sem "v".
-        run: echo "VERSAO=${TAG#v}" >> "$GITHUB_ENV"
+        # nas notas usam a versão da tag (sem "v").
+        run: |
+          VERSAO_TAG="${TAG#v}"
+          VERSAO_APP="${VERSAO_TAG%%-*}"
+          echo "VERSAO_TAG=$VERSAO_TAG" >> "$GITHUB_ENV"
+          echo "VERSAO_APP=$VERSAO_APP" >> "$GITHUB_ENV"
 
       - name: Descarregar os 3 .deb das Releases das apps
         env:
@@ -165,7 +179,7 @@ jobs:
         run: |
           # Cada .deb é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o pacote unificado espera
-          # (AU-M4): "<pacote>_<versão>_amd64.deb". O download é pelo
+          # (AU-M4): "<pacote>_<versão da app>_amd64.deb". O download é pelo
           # nome EXATO do .deb do CI — e o Tauri nomeia o .deb pelo
           # nome do pacote Cargo, em minúsculas
           # ("<pacote>_<versão>_amd64.deb": `play-it_…`, `make-it_…`,
@@ -176,13 +190,12 @@ jobs:
           # contar 4 em vez de 1 (run #2). O nome canónico difere do
           # nome do CI, por isso o job já não republica os .deb
           # individuais — só o .tar.gz.
-          VERSAO="${TAG#v}"
           for spec in "therobertojr/play-it play-it" "therobertojr/make-it make-it" "therobertojr/record-it record-it"; do
             repo="${spec%% *}"; pacote="${spec##* }"
             dir="instalador/linux/tmp-$pacote"
             ok=0
             for t in $(seq 1 30); do
-              if gh release download "$TAG" --repo "$repo" --pattern "${pacote}_${VERSAO}_amd64.deb" --dir "$dir" --clobber; then
+              if gh release download "$TAG" --repo "$repo" --pattern "${pacote}_${VERSAO_APP}_amd64.deb" --dir "$dir" --clobber; then
                 ok=1; break
               fi
               echo "À espera dos instaladores de $repo (tentativa $t/30)..."
@@ -198,21 +211,20 @@ jobs:
               echo "ERRO: esperava exatamente 1 .deb de $repo; encontrei $n." >&2
               exit 1
             fi
-            mv "$dir"/*.deb "instalador/linux/${pacote}_${VERSAO}_amd64.deb"
+            mv "$dir"/*.deb "instalador/linux/${pacote}_${VERSAO_APP}_amd64.deb"
             rm -rf "$dir"
-            echo "  $repo -> ${pacote}_${VERSAO}_amd64.deb"
+            echo "  $repo -> ${pacote}_${VERSAO_APP}_amd64.deb"
           done
           ls -la instalador/linux/*.deb
 
       - name: Empacotar o pacote unificado do Linux
         run: |
-          VERSAO="${TAG#v}"
           cp instalador/README.md instalador/linux/INSTALACAO-SUITE.md
-          tar -czf "hitmo-audio-suite-${VERSAO}-linux.tar.gz" \
+          tar -czf "hitmo-audio-suite-${VERSAO_TAG}-linux.tar.gz" \
             -C instalador/linux \
-            "play-it_${VERSAO}_amd64.deb" \
-            "make-it_${VERSAO}_amd64.deb" \
-            "record-it_${VERSAO}_amd64.deb" \
+            "play-it_${VERSAO_APP}_amd64.deb" \
+            "make-it_${VERSAO_APP}_amd64.deb" \
+            "record-it_${VERSAO_APP}_amd64.deb" \
             instalar-suite.sh INSTALACAO-SUITE.md
           ls -la hitmo-audio-suite-*-linux.tar.gz
 
@@ -224,9 +236,9 @@ jobs:
           body: |
             Instalador unificado do Hitmo Audio Suite ${{ env.TAG }}.
 
-            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO_TAG }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
 
-            **Linux:** `hitmo-audio-suite-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+            **Linux:** `hitmo-audio-suite-${{ env.VERSAO_TAG }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
 
             Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
           files: |
