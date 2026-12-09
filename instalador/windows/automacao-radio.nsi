@@ -27,6 +27,13 @@
 ;     esperado; ver instalador/README.md.
 ;   - A desinstalação corre o desinstalador silencioso de cada .msi
 ;     (lido do registo do Windows) e remove os atalhos e este instalador.
+;     Antes disso, corre `play-it --uninstall` para remover o verbo
+;     "Registrar no Play It!" do menu de contexto (AU-M2), que o .msi
+;     não remove. Depois de instalar o Play It!, corre
+;     `play-it --install` para registar esse verbo (AU-M3).
+;   - O aviso de licenças de terceiros (THIRD-PARTY-LICENSES.md, AU-M34)
+;     é copiado para a pasta da suíte, com atalho no Menu Iniciar, e é
+;     mostrado durante a instalação (MUI_PAGE_LICENSE, NF-B2).
 
 !ifndef VERSION
   !define VERSION "0.1.0"
@@ -58,6 +65,11 @@ BrandingText "${SUITE_NOME} ${VERSION}"
 !include "x64.nsh"
 
 !insertmacro MUI_PAGE_WELCOME
+; NF-B2: o instalador mostra a licença durante a instalação. O arquivo
+; é o THIRD-PARTY-LICENSES.md do Play It! (licença MIT da suíte +
+; licenças dos componentes embutidos, ex.: ffmpeg GPLv3); o instalador
+; também o copia para a pasta da suíte (ver a Section, abaixo).
+!insertmacro MUI_PAGE_LICENSE "..\..\THIRD-PARTY-LICENSES.md"
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -104,8 +116,25 @@ Section "Suíte completa"
   File "${MSI_RECORDIT}"
 
   !insertmacro INSTALAR_APP "Play It!" "${MSI_PLAYIT}" "play-it.exe"
+
+  ; Registar o verbo "Registrar no Play It!" no menu de contexto (AU-M3).
+  ; Tem de correr já aqui: o $1 vem da macro acima (caminho do
+  ; play-it.exe) e é reescrito por cada chamada seguinte da macro.
+  ${If} $1 != ""
+    DetailPrint "A registar o menu de contexto 'Registrar no Play It!'..."
+    ExecWait '"$1" --install' $0
+    ${If} $0 != 0
+      DetailPrint "AVISO: o registo do menu de contexto devolveu o código $0; o menu pode ser registado à mão com 'play-it --install'."
+    ${EndIf}
+  ${EndIf}
+
   !insertmacro INSTALAR_APP "Make It!" "${MSI_MAKEIT}" "make-it.exe"
   !insertmacro INSTALAR_APP "Record It!" "${MSI_RECORDIT}" "record-it.exe"
+
+  ; Aviso de licenças de terceiros (AU-M34): acompanha a suíte instalada.
+  SetOutPath "$INSTDIR"
+  File "..\..\THIRD-PARTY-LICENSES.md"
+  CreateShortCut "$SMPROGRAMS\${SUITE_NOME}\Licenças de terceiros.lnk" "$INSTDIR\THIRD-PARTY-LICENSES.md"
 
   ; Atalho de desinstalação no Menu Iniciar.
   CreateShortCut "$SMPROGRAMS\${SUITE_NOME}\Desinstalar ${SUITE_NOME}.lnk" "$INSTDIR\desinstalar.exe"
@@ -125,28 +154,52 @@ SectionEnd
 
 ; Corre o desinstalador silencioso de um programa, procurado no registo
 ; do Windows pelo nome apresentado (DisplayName). Recebe o nome na pilha.
+; A comparação é por PREFIXO (ex.: "Play It!" casa com "Play It!" e com
+; "Play It! 0.1.0"), porque o instalador pode acrescentar a versão ao
+; nome. Usa QuietUninstallString e, se não existir, UninstallString com
+; /quiet /norestart. Se não encontrar nada, avisa em vez de falhar em
+; silêncio (AU-A8, 1.10).
 Function DesinstalarApp
   Exch $R0
   Push $R1
   Push $R2
   Push $R3
   Push $R4
+  Push $R5
+  Push $R6
+  Push $R7
   SetRegView 64
+  StrLen $R6 $R0
+  StrCpy $R7 0
   StrCpy $R1 0
   loop:
     EnumRegKey $R2 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" $R1
-    StrCmp $R2 "" fim
+    StrCmp $R2 "" nao_encontrado
     ReadRegStr $R3 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2" "DisplayName"
-    StrCmp $R3 $R0 0 proximo
+    StrCpy $R5 $R3 $R6
+    StrCmp $R5 $R0 0 proximo
+    ; DisplayName começa pelo nome procurado: tentar o desinstalador
+    ; silencioso, com fallback para o normal em modo silencioso.
     ReadRegStr $R4 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2" "QuietUninstallString"
+    StrCmp $R4 "" sem_quiet
+    DetailPrint "A remover $R3 (desinstalador silencioso)..."
+    ExecWait "$R4" $R7
+    Goto fim
+  sem_quiet:
+    ReadRegStr $R4 HKLM "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$R2" "UninstallString"
     StrCmp $R4 "" proximo
-    DetailPrint "A remover $R0..."
-    ExecWait "$R4"
+    DetailPrint "A remover $R3 (sem QuietUninstallString; a usar UninstallString)..."
+    ExecWait '$R4 /quiet /norestart' $R7
     Goto fim
   proximo:
     IntOp $R1 $R1 + 1
     Goto loop
+  nao_encontrado:
+    DetailPrint "AVISO: não foi encontrado nenhum programa instalado com o nome a começar por '$R0'; a desinstalação desse programa fica por fazer."
   fim:
+    Pop $R7
+    Pop $R6
+    Pop $R5
     Pop $R4
     Pop $R3
     Pop $R2
@@ -155,6 +208,15 @@ Function DesinstalarApp
 FunctionEnd
 
 Section "Uninstall"
+  ; Remover primeiro o verbo "Registrar no Play It!" do menu de contexto
+  ; (AU-M2): o desinstalador de cada .msi não o remove. Os dados do
+  ; operador (%APPDATA%) ficam de propósito — apagar à mão se quiser.
+  ${If} ${FileExists} "$INSTDIR\Play It!\play-it.exe"
+    ExecWait '"$INSTDIR\Play It!\play-it.exe" --uninstall'
+  ${ElseIf} ${FileExists} "$PROGRAMFILES64\Play It!\play-it.exe"
+    ExecWait '"$PROGRAMFILES64\Play It!\play-it.exe" --uninstall'
+  ${EndIf}
+
   Push "Play It!"
   Call DesinstalarApp
   Push "Make It!"
@@ -165,12 +227,14 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${SUITE_NOME}\Play It!.lnk"
   Delete "$SMPROGRAMS\${SUITE_NOME}\Make It!.lnk"
   Delete "$SMPROGRAMS\${SUITE_NOME}\Record It!.lnk"
+  Delete "$SMPROGRAMS\${SUITE_NOME}\Licenças de terceiros.lnk"
   Delete "$SMPROGRAMS\${SUITE_NOME}\Desinstalar ${SUITE_NOME}.lnk"
   RMDir "$SMPROGRAMS\${SUITE_NOME}"
   Delete "$DESKTOP\Play It!.lnk"
   Delete "$DESKTOP\Make It!.lnk"
   Delete "$DESKTOP\Record It!.lnk"
 
+  Delete "$INSTDIR\THIRD-PARTY-LICENSES.md"
   Delete "$INSTDIR\desinstalar.exe"
   RMDir "$INSTDIR"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\AutomacaoRadio"
