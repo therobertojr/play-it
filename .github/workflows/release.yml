@@ -20,10 +20,15 @@ name: Release — Instalador unificado
 #
 # Os nomes dos instaladores são NORMALIZADOS neste workflow (AU-M4):
 # cada .msi/.deb descarregado é renomeado para o nome canónico que o
-# NSIS / o pacote Linux espera ("<Programa>_<versão>_x64_en-US.msi" e
+# NSIS / o pacote Linux espera ("<Programa>_<versão>_x64_pt-BR.msi" e
 # "<pacote>_<versão>_amd64.deb"), porque o nome gerado pelo Tauri pode
-# variar. Se uma Release trouxer mais do que um .msi/.deb por app, o
-# workflow falha em vez de adivinhar.
+# variar. O download é pelo NOME EXATO do instalador do CI de cada
+# app (não pelo glob `*.msi`/`*.deb`): a Release da suíte também
+# recebe os instaladores canónicos, por isso um glob apanhava os
+# ficheiros republicados e o passo falhava a contar mais do que um
+# (foi o que partiu o job Linux da run #2: 4 .deb em vez de 1).
+# Se uma Release trouxer mais do que um .msi/.deb por app com o nome
+# exato, o workflow falha em vez de adivinhar.
 #
 # Limitação conhecida: o GITHUB_TOKEN só tem acesso ao repositório onde
 # o workflow corre, por isso o download dos instaladores das outras
@@ -37,9 +42,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag da versão (ex.: v0.1.0)"
+        description: "Tag da versão (ex.: v0.2.0-beta.1)"
         required: true
-        default: "v0.1.0"
+        default: "v0.2.0-beta.1"
 
 permissions:
   contents: write
@@ -56,10 +61,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Calcular versão sem "v" (DOC-B3)
-        # O artefato real do NSIS é `AutomacaoRadio-<versão>-Windows-x64.exe`
-        # (sem "v": `OutFile "AutomacaoRadio-${VERSION}-Windows-x64.exe"` no
+        # O artefato real do NSIS é `HitmoAudioSuite-<versão>-Windows-x64.exe`
+        # (sem "v": `OutFile "HitmoAudioSuite-${VERSION}-Windows-x64.exe"` no
         # .nsi, com VERSION sem "v"); as notas da Release escreviam
-        # `AutomacaoRadio-${{ env.TAG }}-…` (= `…-v0.1.0-…`), um nome que
+        # `HitmoAudioSuite-${{ env.TAG }}-…` (= `…-v0.2.0-beta.1-…`), um nome que
         # não existe. A versão sem "v" vai para o GITHUB_ENV e é usada
         # nos nomes de ficheiro dos dois `body:` abaixo.
         shell: pwsh
@@ -75,7 +80,10 @@ jobs:
         run: |
           # Cada .msi é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o NSIS espera (AU-M4):
-          # "<Programa>_<versão>_x64_en-US.msi".
+          # "<Programa>_<versão>_x64_pt-BR.msi". O download é pelo nome
+          # exato do .msi do CI (que já é o nome canónico): o glob
+          # "*.msi" apanhava também os .msi republicados na Release da
+          # suíte e o passo falhava a contar mais do que um num re-run.
           $versao = $env:TAG.TrimStart("v")
           $apps = @(
             @{ Repo = "therobertojr/play-it";   Nome = "Play It!" },
@@ -86,7 +94,7 @@ jobs:
             $dir = "instalador/windows/tmp-$($app.Nome)"
             $ok = $false
             for ($t = 1; $t -le 30; $t++) {
-              gh release download $env:TAG --repo $app.Repo --pattern "*.msi" --dir $dir --clobber
+              gh release download $env:TAG --repo $app.Repo --pattern "$($app.Nome)_${versao}_x64_pt-BR.msi" --dir $dir --clobber
               if ($LASTEXITCODE -eq 0) { $ok = $true; break }
               Write-Host "À espera dos instaladores de $($app.Repo) (tentativa $t/30)..."
               Start-Sleep -Seconds 60
@@ -100,7 +108,7 @@ jobs:
               Write-Error "Esperava exatamente 1 .msi de $($app.Repo); encontrei $($msi.Count)."
               exit 1
             }
-            $canonico = "$($app.Nome)_${versao}_x64_en-US.msi"
+            $canonico = "$($app.Nome)_${versao}_x64_pt-BR.msi"
             Move-Item $msi[0].FullName "instalador/windows/$canonico"
             Remove-Item -Recurse -Force $dir
             Write-Host "  $($app.Repo) -> $canonico"
@@ -123,19 +131,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          name: Automação de Rádio ${{ env.TAG }}
+          name: Hitmo Audio Suite ${{ env.TAG }}
           body: |
-            Instalador unificado da suíte de automação de rádio ${{ env.TAG }}.
+            Instalador unificado do Hitmo Audio Suite ${{ env.TAG }}.
 
-            **Windows (recomendado):** `AutomacaoRadio-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It!, o Make It! e o Record It! de uma só vez. O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
 
-            **Linux:** `automacao-radio-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+            **Linux:** `hitmo-audio-suite-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
 
             Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
           files: |
-            instalador/windows/AutomacaoRadio-*-Windows-x64.exe
+            instalador/windows/HitmoAudioSuite-*-Windows-x64.exe
             instalador/windows/*.msi
           fail_on_unmatched_files: true
+          overwrite_files: true
 
   linux:
     name: Pacote unificado (Linux)
@@ -156,14 +165,24 @@ jobs:
         run: |
           # Cada .deb é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o pacote unificado espera
-          # (AU-M4): "<pacote>_<versão>_amd64.deb".
+          # (AU-M4): "<pacote>_<versão>_amd64.deb". O download é pelo
+          # nome EXATO do .deb do CI — e o Tauri nomeia o .deb pelo
+          # nome do pacote Cargo, em minúsculas
+          # ("<pacote>_<versão>_amd64.deb": `play-it_…`, `make-it_…`,
+          # `record-it_…`), NÃO pelo nome do programa ("Play It!_…"
+          # nunca existe: foi o que partiu o job Linux da v0.2.0-beta.1
+          # — C10). O glob '*.deb' apanhava também os .deb canónicos
+          # republicados na Release da suíte e o passo falhava a
+          # contar 4 em vez de 1 (run #2). O nome canónico difere do
+          # nome do CI, por isso o job já não republica os .deb
+          # individuais — só o .tar.gz.
           VERSAO="${TAG#v}"
           for spec in "therobertojr/play-it play-it" "therobertojr/make-it make-it" "therobertojr/record-it record-it"; do
             repo="${spec%% *}"; pacote="${spec##* }"
             dir="instalador/linux/tmp-$pacote"
             ok=0
             for t in $(seq 1 30); do
-              if gh release download "$TAG" --repo "$repo" --pattern '*.deb' --dir "$dir" --clobber; then
+              if gh release download "$TAG" --repo "$repo" --pattern "${pacote}_${VERSAO}_amd64.deb" --dir "$dir" --clobber; then
                 ok=1; break
               fi
               echo "À espera dos instaladores de $repo (tentativa $t/30)..."
@@ -189,28 +208,28 @@ jobs:
         run: |
           VERSAO="${TAG#v}"
           cp instalador/README.md instalador/linux/INSTALACAO-SUITE.md
-          tar -czf "automacao-radio-${VERSAO}-linux.tar.gz" \
+          tar -czf "hitmo-audio-suite-${VERSAO}-linux.tar.gz" \
             -C instalador/linux \
             "play-it_${VERSAO}_amd64.deb" \
             "make-it_${VERSAO}_amd64.deb" \
             "record-it_${VERSAO}_amd64.deb" \
             instalar-suite.sh INSTALACAO-SUITE.md
-          ls -la automacao-radio-*-linux.tar.gz
+          ls -la hitmo-audio-suite-*-linux.tar.gz
 
       - name: Publicar na Release da suíte
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.TAG }}
-          name: Automação de Rádio ${{ env.TAG }}
+          name: Hitmo Audio Suite ${{ env.TAG }}
           body: |
-            Instalador unificado da suíte de automação de rádio ${{ env.TAG }}.
+            Instalador unificado do Hitmo Audio Suite ${{ env.TAG }}.
 
-            **Windows (recomendado):** `AutomacaoRadio-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It!, o Make It! e o Record It! de uma só vez. O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
+            **Windows (recomendado):** `HitmoAudioSuite-${{ env.VERSAO }}-Windows-x64.exe` — instala o Play It! (obrigatório) e, por padrão, o Make It! e o Record It! (opcionais — escolha os componentes na instalação). O instalador não é assinado: o SmartScreen vai avisar ("editor desconhecido"); clique em "Mais informações" e depois em "Executar mesmo assim".
 
-            **Linux:** `automacao-radio-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
+            **Linux:** `hitmo-audio-suite-${{ env.VERSAO }}-linux.tar.gz` — os 3 `.deb` + o script `instalar-suite.sh` (ver o README dentro do pacote).
 
             Os instaladores individuais (.msi/.deb de cada programa) estão nas Releases dos seus repositórios. Guia completo em `instalador/README.md` no repositório do Play It!.
           files: |
-            automacao-radio-*-linux.tar.gz
-            instalador/linux/*.deb
+            hitmo-audio-suite-*-linux.tar.gz
           fail_on_unmatched_files: true
+          overwrite_files: true

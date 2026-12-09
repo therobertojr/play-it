@@ -170,6 +170,7 @@ jobs:
             Para instalar os 3 programas da suíte de uma só vez, use o instalador unificado na Release do Play It! (ver instalador/README.md).
           files: src-tauri/target/release/bundle/msi/*.msi
           fail_on_unmatched_files: true
+          overwrite_files: true
 
       - name: Publicar .deb na Release (tag, Linux)
         if: startsWith(github.ref, 'refs/tags/v') && runner.os == 'Linux'
@@ -182,3 +183,4 @@ jobs:
             Para instalar os 3 programas da suíte de uma só vez, use o instalador unificado na Release do Play It! (ver instalador/README.md).
           files: src-tauri/target/release/bundle/deb/*.deb
           fail_on_unmatched_files: true
+          overwrite_files: true
