@@ -23,6 +23,10 @@ on:
 permissions:
   contents: write
 
+# ATENÇÃO: o commit marcado pela tag vX.Y.Z NÃO pode trazer
+# "[skip ci]" na mensagem — o GitHub respeita-o também no push da
+# tag e o CI da tag (que publica os instaladores) nem arranca.
+
 jobs:
   build:
     strategy:
