@@ -30,6 +30,7 @@ rádio. Quem já operou um sistema destes opera o Play It! no primeiro dia.
 12. [Licença](#12-licença)
 13. [Barra de ferramentas, Spaces, layout e Gestor](#13-barra-de-ferramentas-spaces-layout-e-gestor)
 14. [Temas — claro por omissão, personalizável](#14-temas--claro-por-omissão-personalizável)
+15. [Code signing policy](#15-code-signing-policy)
 
 ---
 
@@ -468,3 +469,17 @@ já tocado fica cinzento; o item com erro, texto vermelho riscado +
 `✕`.
 
 Detalhe completo: [`docs/EXECUCAO.md`](docs/EXECUCAO.md) §12.
+
+---
+
+## 15. Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io),
+certificate by [SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [Roberto Oliveira de Lima Junior](https://github.com/therobertojr)
+- Approvers: [Roberto Oliveira de Lima Junior](https://github.com/therobertojr)
+
+Privacy: this program will not transfer any information to other networked
+systems unless specifically requested by the user or the person installing or
+operating it.
