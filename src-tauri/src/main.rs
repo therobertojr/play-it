@@ -1,6 +1,8 @@
 // Play It! — ponto de entrada do binário.
 //
-// Sem argumentos, abre a janela Tauri normal (o playout).
+// Sem argumentos, abre a janela Tauri normal (o playout) — e regista
+// primeiro o menu de contexto "Registrar no Play It!" se ainda não
+// estiver registado para este utilizador (NF-A1).
 // Com argumentos, comporta-se como o utilitário Registrar
 // (regista o menu de contexto do Windows) — ver
 // docs/REGISTRAR.md e src/registrar.rs:
@@ -29,7 +31,10 @@ fn main() {
         }
         Some("--install") => play_it::registrar::instalar(),
         Some("--uninstall") => play_it::registrar::desinstalar(),
-        Some("--register") => {
+        Some("--register") | Some("register") => {
+            // `register` (sem os traços) é o verbo antigo que o menu
+            // de contexto registava; continua a ser aceite por
+            // compatibilidade, mas o canónico é `--register`.
             let mut caminho = String::new();
             let mut opcoes = play_it::registrar::OpcoesRegisto::default();
             let mut resto = args.iter().skip(2);
@@ -82,6 +87,10 @@ fn main() {
             println!("  play-it --version                mostra a versão");
         }
         _ => {
+            // NF-A1: regista o menu "Registrar no Play It!" no primeiro
+            // arranque (e repara-o se o executável mudou de sítio);
+            // nunca bloqueia o arranque.
+            play_it::registrar::garantir_instalado();
             play_it::run();
         }
     }

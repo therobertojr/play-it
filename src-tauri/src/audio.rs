@@ -12,8 +12,10 @@
 //     mesmo módulo em radio-core).
 //
 // Decodificação: Symphonia (radio-core) primeiro; para `.opus`/`.wma`
-// (que a Symphonia não cobre bem) o fallback é o `ffmpeg` externo
-// (`DecodificadorComFallback`), nunca dentro do radio-core.
+// (que a Symphonia não cobre bem) o fallback é o binário `ffmpeg`
+// embutido no pacote (decisão D3), com fallback para o `PATH` — ver
+// `DecodificadorComFallback::caminho_ffmpeg`. Nunca dentro do
+// radio-core: a descoberta vive no core, a chamada vive aqui.
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use radio_core::decode::{decode_file, DecodeError, DecodedAudio};
@@ -27,18 +29,43 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-/// Decodificador do Play It!: Symphonia primeiro, `ffmpeg` como
-/// fallback para Opus/WMA. Devolve erro claro quando o `ffmpeg` não
-/// existe (PC do ar sem ffmpeg instalado).
+/// Decodificador do Play It!: Symphonia primeiro, `ffmpeg` embutido
+/// como fallback para Opus/WMA. Devolve erro claro quando o `ffmpeg`
+/// embutido não existe (nem no PATH).
 pub struct DecodificadorComFallback;
 
 impl DecodificadorComFallback {
+    /// Descobre o binário `ffmpeg` (decisão D3): primeiro o binário
+    /// embutido no pacote (ao lado do executável, `bin/` ou sidecar
+    /// Tauri), com fallback para o `PATH` — ver
+    /// [`radio_core::ffmpeg::descobrir_ffmpeg`]. Sem o binário
+    /// embutido, cai para o PATH com um aviso em log (uma vez por
+    /// processo) e nunca falha em silêncio.
+    fn caminho_ffmpeg() -> Option<PathBuf> {
+        let descoberto = radio_core::ffmpeg::descobrir_ffmpeg()?;
+        static AVISO_PATH: AtomicBool = AtomicBool::new(false);
+        let embutido = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.to_path_buf()))
+            .and_then(|dir| radio_core::ffmpeg::descobrir_ffmpeg_em(None, Some(&dir), &[]));
+        if embutido.is_none() && !AVISO_PATH.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "[play-it] aviso: ffmpeg embutido não encontrado; a usar o ffmpeg do PATH ({})",
+                descoberto.display()
+            );
+        }
+        Some(descoberto)
+    }
+
     pub fn ffmpeg_disponivel() -> bool {
-        Command::new("ffmpeg")
-            .arg("-version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        match Self::caminho_ffmpeg() {
+            Some(binario) => Command::new(binario)
+                .arg("-version")
+                .output()
+                .map(|o| o.status.success())
+                .unwrap_or(false),
+            None => false,
+        }
     }
 
     /// Decodifica com o `ffmpeg` para PCM f32 intercalado, a 44100 Hz
@@ -46,7 +73,13 @@ impl DecodificadorComFallback {
     /// preciso). Lê o stdout inteiro (ficheiros de rádio são curtos);
     /// o processo corre fora do callback de áudio.
     fn decodificar_com_ffmpeg(caminho: &Path) -> Result<DecodedAudio, DecodeError> {
-        let saida = Command::new("ffmpeg")
+        let ffmpeg = Self::caminho_ffmpeg().ok_or_else(|| {
+            DecodeError::Corrompido(
+                "ffmpeg embutido não encontrado (nem no PATH); converta o ficheiro ou reinstale a suíte"
+                    .to_string(),
+            )
+        })?;
+        let saida = Command::new(ffmpeg)
             .arg("-v")
             .arg("error")
             .arg("-i")
@@ -102,8 +135,8 @@ impl Decodificador for DecodificadorComFallback {
                             .extension()
                             .map(|e| e.to_string_lossy().to_string())
                             .unwrap_or_default(),
-                        mensagem: "ficheiro Opus/WMA e o ffmpeg não está instalado; \
-                         instale o ffmpeg ou converta o ficheiro"
+                        mensagem: "ficheiro Opus/WMA e o ffmpeg embutido não foi encontrado (nem no PATH); \
+                         converta o ficheiro ou reinstale a suíte"
                             .to_string(),
                     });
                 }
@@ -129,6 +162,11 @@ pub struct RuntimeAudio {
     parar_produtor: Arc<AtomicBool>,
     /// Gravador do mix bus, partilhado com a thread de áudio.
     gravador_mix: Arc<Mutex<Option<Gravador>>>,
+    /// Erro persistente da gravação do mix (AU-A4): quando a escrita
+    /// falha (disco cheio, …), o erro fica aqui até o operador o
+    /// dispensar — nunca se descarta em silêncio. A UI lê-o com
+    /// `motor_erro_gravacao` e mostra um banner vermelho.
+    erro_gravacao: Arc<Mutex<Option<String>>>,
     pub dispositivo: Option<String>,
 }
 
@@ -139,7 +177,20 @@ impl RuntimeAudio {
             produtor: None,
             parar_produtor: Arc::new(AtomicBool::new(false)),
             gravador_mix: Arc::new(Mutex::new(None)),
+            erro_gravacao: Arc::new(Mutex::new(None)),
             dispositivo: None,
+        }
+    }
+
+    /// Erro persistente da gravação do mix (AU-A4), se houver.
+    pub fn erro_gravacao(&self) -> Option<String> {
+        self.erro_gravacao.lock().ok().and_then(|erro| erro.clone())
+    }
+
+    /// Limpa o erro persistente (o operador dispensou o banner).
+    pub fn limpar_erro_gravacao(&self) {
+        if let Ok(mut erro) = self.erro_gravacao.lock() {
+            *erro = None;
         }
     }
 
@@ -163,12 +214,19 @@ impl RuntimeAudio {
         let anel = Arc::clone(&self.anel);
         let parar = Arc::clone(&self.parar_produtor);
         let gravador_prod = Arc::clone(&self.gravador_mix);
+        let erro_gravacao_prod = Arc::clone(&self.erro_gravacao);
         let motor_prod = Arc::clone(&motor);
         let handle = std::thread::Builder::new()
             .name("play-it-audio".to_string())
             .spawn(move || {
-                let resultado =
-                    iniciar_stream_e_produzir(anel, parar, gravador_prod, motor_prod, tx);
+                let resultado = iniciar_stream_e_produzir(
+                    anel,
+                    parar,
+                    gravador_prod,
+                    erro_gravacao_prod,
+                    motor_prod,
+                    tx,
+                );
                 if let Err(e) = resultado {
                     eprintln!("[play-it] thread de áudio terminou com erro: {e}");
                 }
@@ -250,13 +308,28 @@ impl RuntimeAudio {
             let mut resumo = String::from("gravação do mix desligada (nenhum segmento)");
             if let Ok(mut g) = self.gravador_mix.lock() {
                 if let Some(mut grav) = g.take() {
-                    if let Ok(Some(seg)) = grav.fechar(agora_ms) {
-                        resumo = format!(
-                            "gravação do mix desligada; segmento {} ({} ms, sha256 {})",
-                            seg.caminho.display(),
-                            seg.duracao_ms,
-                            seg.sha256
-                        );
+                    match grav.fechar(agora_ms) {
+                        Ok(Some(seg)) => {
+                            resumo = format!(
+                                "gravação do mix desligada; segmento {} ({} ms, sha256 {})",
+                                seg.caminho.display(),
+                                seg.duracao_ms,
+                                seg.sha256
+                            );
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            // AU-A4: o erro ao fechar também é erro
+                            // de escrita — regista-se e mostra-se.
+                            let mensagem = format!("Erro a fechar a gravação do mix: {e}");
+                            eprintln!("[play-it] {mensagem}");
+                            if let Ok(mut erro) = self.erro_gravacao.lock() {
+                                if erro.is_none() {
+                                    *erro = Some(mensagem);
+                                }
+                            }
+                            resumo = format!("gravação do mix desligada com erro: {e}");
+                        }
                     }
                 }
             }
@@ -275,6 +348,7 @@ fn iniciar_stream_e_produzir(
     anel: Arc<RingBuffer>,
     parar: Arc<AtomicBool>,
     gravador_mix: Arc<Mutex<Option<Gravador>>>,
+    erro_gravacao: Arc<Mutex<Option<String>>>,
     motor: Arc<Mutex<PlayoutEngine>>,
     tx: std::sync::mpsc::Sender<Result<(String, u32, u16), String>>,
 ) -> Result<(), String> {
@@ -382,13 +456,25 @@ fn iniciar_stream_e_produzir(
             };
             if let Ok(mut g) = gravador_mix.lock() {
                 if let Some(grav) = g.as_mut() {
-                    let _ = grav.escrever(
-                        &amostras,
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0),
-                    );
+                    let agora_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    // AU-A4: um erro de escrita (disco cheio, …)
+                    // nunca se descarta em silêncio — regista-se o
+                    // erro persistente (banner na UI + log) e pára-se
+                    // a gravação do mix, para não perder a prova sem
+                    // ninguém saber. O áudio continua no ar.
+                    if let Err(e) = grav.escrever(&amostras, agora_ms) {
+                        let mensagem = format!("Erro a gravar o mix: {e}");
+                        eprintln!("[play-it] {mensagem}");
+                        if let Ok(mut erro) = erro_gravacao.lock() {
+                            if erro.is_none() {
+                                *erro = Some(mensagem);
+                            }
+                        }
+                        *g = None;
+                    }
                 }
             }
             anel.empurrar(&amostras);
@@ -461,5 +547,25 @@ pub fn entrada_manual(
         operator: operador.to_string(),
         aired: true,
         cut_reason: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ffmpeg_descoberto_e_o_mesmo_do_core() {
+        // A descoberta da app é a do radio-core (D3): sem binário
+        // embutido neste ambiente, cai para o ffmpeg do PATH — e o
+        // aviso de fallback vai para o log, sem falhar em silêncio.
+        assert_eq!(
+            DecodificadorComFallback::ffmpeg_disponivel(),
+            radio_core::ffmpeg::ffmpeg_disponivel()
+        );
+        assert!(
+            DecodificadorComFallback::caminho_ffmpeg().is_some(),
+            "o ffmpeg do PATH devia ser encontrado"
+        );
     }
 }
