@@ -19,6 +19,8 @@ interface Propriedades {
   extras: Record<string, BotaoBotoneira[]>;
   volumes: Record<string, number>;
   loops: Record<string, boolean>;
+  /** Só leitura (sem sessão, ou Visitante): disparar e os controlos ficam desabilitados. */
+  somenteLeitura: boolean;
   aoDisparar: (botao: BotaoBotoneira, aba: string) => void;
   aoMudarVolume: (chave: string, volume: number) => void;
   aoMudarLoop: (chave: string, loop: boolean) => void;
@@ -28,6 +30,7 @@ export default function Spaces({
   extras,
   volumes,
   loops,
+  somenteLeitura,
   aoDisparar,
   aoMudarVolume,
   aoMudarLoop,
@@ -68,7 +71,8 @@ export default function Spaces({
               <button
                 className={`botao-botoneira cor-${botao.cor}`}
                 onClick={() => aoDisparar(botao, abaAtiva)}
-                title={`${botao.rotulo} — dispara sem parar o ar`}
+                disabled={somenteLeitura}
+                title={somenteLeitura ? "Só leitura — inicie sessão como Operador ou Administrador para disparar." : `${botao.rotulo} — dispara sem parar o ar`}
               >
                 {botao.rotulo}
                 <small>{botao.detalhe}</small>
@@ -83,6 +87,7 @@ export default function Spaces({
                     step={5}
                     value={volume}
                     aria-label={`Volume de ${botao.rotulo}`}
+                    disabled={somenteLeitura}
                     onChange={(e) => aoMudarVolume(chave, Number(e.target.value))}
                   />
                   <span>{volume}%</span>
@@ -91,7 +96,8 @@ export default function Spaces({
                   type="button"
                   className={`botao-loop ${emLoop ? "ativo" : ""}`}
                   aria-pressed={emLoop}
-                  title={emLoop ? "Em loop — clica para desligar o loop" : "Marcar como loop (repete até parar)"}
+                  disabled={somenteLeitura}
+                  title={somenteLeitura ? "Só leitura — inicie sessão como Operador ou Administrador para mudar o loop." : emLoop ? "Em loop — clica para desligar o loop" : "Marcar como loop (repete até parar)"}
                   onClick={() => aoMudarLoop(chave, !emLoop)}
                 >
                   <Icone nome="loop" /> {emLoop ? "Loop ligado" : "Loop"}

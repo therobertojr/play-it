@@ -8,9 +8,12 @@
 //
 // Regras:
 // - Só operadores com papel de administrador criam/editam/removem
-//   pastas. O login de operadores ainda não está ligado à UI, por isso
-//   o modo de administrador é um interruptor provisório neste painel
-//   (ver `docs/EXECUCAO.md`) — o gancho é o flag `admin`.
+//   pastas — o nível vem da sessão de login (`nivel`), nunca de um
+//   interruptor na tela (o velho flag `admin` em localStorage era o
+//   AU-A1: qualquer pessoa marcava a caixa e ficava administradora).
+//   Sem sessão, ou com sessão de Operador/Visitante, o Gestor é só
+//   de consulta; o backend recusa a escrita na mesma (o erro mostra-se
+//   aqui em vez de deixar o operador pensar que guardou).
 // - Remover só remove o cadastro: os ficheiros no disco ficam intactos.
 // - O código é sugerido a partir do título e pode ser editado; vale a
 //   mesma validação dos códigos personalizáveis (A–Z0–9, máx. 10,
@@ -37,6 +40,7 @@
 import { useEffect, useState } from "react";
 import {
   estaNoTauri,
+  escolherPasta,
   guardarRegistoFicheiro,
   importarSidecars,
   listarFicheirosRegistados,
@@ -46,6 +50,7 @@ import {
 import { listarIcones } from "../lib/api";
 import type { PastaRegistada } from "../lib/exemplo";
 import Icone from "./Icone";
+import GestaoOperadores from "./GestaoOperadores";
 
 export interface CategoriaPasta {
   id: string;
@@ -67,6 +72,20 @@ export const CATEGORIAS: CategoriaPasta[] = [
 ];
 
 const RESERVADOS = ["VH", "VHC", "HC", "TEMP"];
+
+/**
+ * Aviso na criação (AU-M35): estes tipos de pasta ainda não são
+ * executados pelo motor — o operador tem de saber no momento em
+ * que cria a pasta, não só quando dispara no ar e nada acontece.
+ */
+const AVISO_TIPO: Record<string, string> = {
+  comando:
+    "Atenção: pastas de comando ainda não são executadas pelo Play It! — a linha de comando fica só guardada (ex.: SAT ON não liga nada).",
+  pausa:
+    "Atenção: pastas de pausa ainda não inserem nenhuma pausa no ar — ficam só registadas.",
+  locucao:
+    "Atenção: locuções ainda não têm tipo próprio no motor — por agora comportam-se como músicas (sorteio).",
+};
 
 /** Rótulo de uma categoria na lista de pastas. Pastas antigas de
  * temperatura (categoria descontinuada em 08/12/2026) mostram-se
@@ -222,8 +241,14 @@ interface Propriedades {
   pastas: PastaRegistada[];
   aoMudarPastas: (pastas: PastaRegistada[]) => void;
   pastaBase: string;
-  admin: boolean;
-  aoMudarAdmin: (admin: boolean) => void;
+  /** Incrementado quando a vigilância da Entrada indexa ficheiros
+   * novos (AU-A11): o Gestor recarrega a lista de registados. */
+  versaoEntrada: number;
+  /**
+   * Nível da sessão actual ("admin" | "operador" | "visitante" |
+   * "" sem sessão). Só "admin" gere pastas, registos e operadores.
+   */
+  nivel: string;
   aoCriarAtalhoSpaces: (pasta: PastaRegistada) => void;
 }
 
@@ -231,10 +256,12 @@ export default function Gestor({
   pastas,
   aoMudarPastas,
   pastaBase,
-  admin,
-  aoMudarAdmin,
+  versaoEntrada,
+  nivel,
   aoCriarAtalhoSpaces,
 }: Propriedades) {
+  /** Só o administrador cria/edita/remove pastas e registos. */
+  const podeGerir = nivel === "admin";
   const [titulo, setTitulo] = useState("");
   const [caminho, setCaminho] = useState("");
   const [categoria, setCategoria] = useState("musica");
@@ -269,12 +296,33 @@ export default function Gestor({
     setErro(null);
   }
 
+  /** Seletor nativo de pastas (AU-A3): nada de caminhos digitados à mão. */
+  async function aoEscolherCaminho() {
+    if (!estaNoTauri()) {
+      setErro("O seletor de pastas só funciona dentro da app Tauri.");
+      return;
+    }
+    const escolhida = await escolherPasta();
+    if (escolhida) setCaminho(escolhida);
+  }
+
   function guardar() {
     setErro(null);
     setInfo(null);
     if (!titulo.trim() || !caminho.trim()) {
       setErro("Preencha o título e o caminho da pasta.");
       return;
+    }
+    // AU-M35: comando e pausa não executam nada no motor — o
+    // operador confirma que sabe, no momento da criação.
+    if (categoria === "comando" || categoria === "pausa") {
+      if (
+        !window.confirm(
+          `${AVISO_TIPO[categoria]}\n\nRegistar a pasta na mesma?`,
+        )
+      ) {
+        return;
+      }
     }
     const codigoFinal = (codigoEditado ? codigo : sugerirCodigo(titulo))
       .trim()
@@ -354,7 +402,7 @@ export default function Gestor({
     listarFicheirosRegistados(pastaBase).then((lista) => {
       if (lista) setFicheiros(lista);
     });
-  }, [pastaBase]);
+  }, [pastaBase, versaoEntrada]);
 
   function carregarFicheiros() {
     if (!estaNoTauri() || !pastaBase.trim()) return;
@@ -485,24 +533,15 @@ export default function Gestor({
     <section className="painel" aria-label="Gestor de pastas">
       <h2>Gestor — pastas de trabalho</h2>
 
-      <label className="gestor-admin">
-        <input
-          type="checkbox"
-          checked={admin}
-          onChange={(e) => aoMudarAdmin(e.target.checked)}
-        />
-        Estou a operar como administrador
-      </label>
-      {!admin && (
+      {!podeGerir && (
         <p className="aviso" style={{ marginTop: 8 }}>
-          Só operadores com papel de administrador criam, editam ou removem
-          pastas. O login de operadores ainda não está ligado à UI — por
-          agora, marque a caixa acima para ativar o modo de administrador
-          (o login passa a controlar isto quando existir).
+          {nivel === ""
+            ? "Sem sessão — o Gestor é só de consulta. Inicie sessão como administrador para criar, editar ou remover pastas e gerir operadores."
+            : "Só operadores com papel de administrador criam, editam ou removem pastas e gerem operadores. Inicie sessão como administrador para alterar isto."}
         </p>
       )}
 
-      <fieldset disabled={!admin} className="gestor-form">
+      <fieldset disabled={!podeGerir} className="gestor-form">
         <div className="gestor-linha">
           <label>
             Título
@@ -527,14 +566,24 @@ export default function Gestor({
             />
           </label>
         </div>
-        <label>
-          Diretório da pasta
-          <input
-            value={caminho}
-            onChange={(e) => setCaminho(e.target.value)}
-            placeholder="Ex.: C:\Radio\Vinhetas\Verao  ou  ~/Radio/Vinhetas/Verao"
-          />
-        </label>
+        <div className="gestor-linha">
+          <label style={{ flex: 1 }}>
+            Diretório da pasta
+            <input
+              value={caminho}
+              onChange={(e) => setCaminho(e.target.value)}
+              placeholder="Ex.: C:\Radio\Vinhetas\Verao  ou  ~/Radio/Vinhetas/Verao"
+            />
+          </label>
+          <button
+            type="button"
+            className="botao"
+            onClick={aoEscolherCaminho}
+            title="Escolher a pasta no seletor do sistema"
+          >
+            Escolher…
+          </button>
+        </div>
         <div className="gestor-linha">
           <label>
             Categoria
@@ -559,6 +608,11 @@ export default function Gestor({
           </label>
         </div>
         <p className="gestor-dica">{categoriaAtiva.comportamento}</p>
+        {AVISO_TIPO[categoria] && (
+          <p className="aviso" role="alert">
+            {AVISO_TIPO[categoria]}
+          </p>
+        )}
         {categoria === "comando" && (
           <label>
             Linha de comando
@@ -618,7 +672,7 @@ export default function Gestor({
               <button
                 type="button"
                 className="botao-mini"
-                disabled={!admin}
+                disabled={!podeGerir}
                 onClick={() => comecarEdicao(pasta)}
               >
                 Editar
@@ -626,7 +680,7 @@ export default function Gestor({
               <button
                 type="button"
                 className="botao-mini"
-                disabled={!admin}
+                disabled={!podeGerir}
                 title="Remove só o cadastro — os ficheiros no disco ficam intactos"
                 onClick={() => remover(pasta)}
               >
@@ -661,7 +715,7 @@ export default function Gestor({
         </p>
       )}
       <div className="acoes" style={{ marginBottom: 8 }}>
-        <button type="button" className="botao" disabled={!admin} onClick={aoImportarSidecars}>
+        <button type="button" className="botao" disabled={!podeGerir} onClick={aoImportarSidecars}>
           <Icone nome="refresh" />Importar sidecars
         </button>
       </div>
@@ -697,7 +751,7 @@ export default function Gestor({
                 <button
                   type="button"
                   className="botao-mini"
-                  disabled={!admin}
+                  disabled={!podeGerir}
                   onClick={() => comecarEdicaoFicheiro(f)}
                 >
                   Editar
@@ -705,7 +759,7 @@ export default function Gestor({
                 <button
                   type="button"
                   className="botao-mini"
-                  disabled={!admin}
+                  disabled={!podeGerir}
                   title="Remove só o cadastro — o ficheiro no disco fica intacto"
                   onClick={() => removerFicheiro(f)}
                 >
@@ -718,7 +772,7 @@ export default function Gestor({
       </ul>
 
       {editFicheiro && (
-        <fieldset disabled={!admin} className="gestor-form" style={{ marginTop: 12 }}>
+        <fieldset disabled={!podeGerir} className="gestor-form" style={{ marginTop: 12 }}>
           <h3>Editar registo — {editFicheiro.nome}</h3>
           <div className="gestor-linha">
             <label>
@@ -785,6 +839,8 @@ export default function Gestor({
           </div>
         </fieldset>
       )}
+
+      {podeGerir && <GestaoOperadores />}
     </section>
   );
 }

@@ -13,6 +13,11 @@ interface Propriedades {
   travado: boolean;
   gestorVisivel: boolean;
   tema: string;
+  /**
+   * Só leitura (sem sessão, ou sessão de Visitante): todas as ações
+   * de escrita ficam desabilitadas e explicam porquê no título.
+   */
+  somenteLeitura: boolean;
   aoMudarTema: (tema: string) => void;
   aoPersonalizarTema: () => void;
   aoTocar: () => void;
@@ -20,6 +25,7 @@ interface Propriedades {
   aoPular: () => void;
   aoParar: () => void;
   aoCarregarMapa: () => void;
+  aoEscolherPastaBase: () => void;
   aoLimparFila: () => void;
   aoLigarDesligarAudio: () => void;
   aoGravarMix: () => void;
@@ -32,37 +38,97 @@ interface Propriedades {
 }
 
 export default function Toolbar(p: Propriedades) {
+  const tituloSoLeitura =
+    "Só leitura — inicie sessão como Operador ou Administrador para operar o ar.";
   return (
     <div className="toolbar" role="toolbar" aria-label="Barra de ferramentas">
-      <button className="botao botao-primario" onClick={p.aoTocar} disabled={p.tocando && !p.pausado}>
+      <button
+        className="botao botao-primario"
+        onClick={p.aoTocar}
+        disabled={(p.tocando && !p.pausado) || p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         <Icone nome="play" /> Tocar
       </button>
-      <button className="botao" onClick={p.aoPausarRetomar}>
+      <button
+        className="botao"
+        onClick={p.aoPausarRetomar}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         <Icone nome="pause" /> {p.pausado ? "Retomar" : "Pausar"}
       </button>
-      <button className="botao" onClick={p.aoPular}>
+      <button
+        className="botao"
+        onClick={p.aoPular}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         <Icone nome="skip" /> Pular
       </button>
-      <button className="botao" onClick={p.aoParar}>
+      <button
+        className="botao"
+        onClick={p.aoParar}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         <Icone nome="stop" /> Parar
       </button>
       <span className="toolbar-separador" aria-hidden="true" />
-      <button className="botao" onClick={p.aoCarregarMapa}>
+      <button
+        className="botao"
+        onClick={p.aoCarregarMapa}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : "Escolher o ficheiro .txt do mapa do dia no seletor de ficheiros"}
+      >
         Carregar mapa
       </button>
-      <button className="botao" onClick={p.aoLimparFila}>
+      <button
+        className="botao"
+        onClick={p.aoEscolherPastaBase}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : "Escolher a pasta base da rádio (com Mapas/, Musicas/, Comerciais/…)"}
+      >
+        Pasta base…
+      </button>
+      <button
+        className="botao"
+        onClick={p.aoLimparFila}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         Limpar fila
       </button>
-      <button className="botao" onClick={p.aoLigarDesligarAudio}>
+      <button
+        className="botao"
+        onClick={p.aoLigarDesligarAudio}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         {p.audioLigado ? "Desligar áudio" : "Ligar áudio"}
       </button>
-      <button className="botao" onClick={p.aoGravarMix}>
+      <button
+        className="botao"
+        onClick={p.aoGravarMix}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         {p.gravandoMix ? "● A gravar mix…" : "Gravar mix"}
       </button>
-      <button className="botao" onClick={p.aoRenderizarOffline}>
+      <button
+        className="botao"
+        onClick={p.aoRenderizarOffline}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         Render offline
       </button>
-      <button className="botao" onClick={p.aoRegistar}>
+      <button
+        className="botao"
+        onClick={p.aoRegistar}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : undefined}
+      >
         Registar execução
       </button>
       <span className="toolbar-separador" aria-hidden="true" />
@@ -75,12 +141,18 @@ export default function Toolbar(p: Propriedades) {
       <button
         className="botao"
         onClick={p.aoTravarDestravar}
-        title={p.travado ? "Destravar o layout para mover/ocultar painéis" : "Travar o layout: mover/ocultar painéis fica desabilitado"}
+        disabled={p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : p.travado ? "Destravar o layout para mover/ocultar painéis" : "Travar o layout: mover/ocultar painéis fica desabilitado"}
       >
         {p.travado ? <Icone nome="lock" /> : <Icone nome="lock-open" />}
         {p.travado ? "Layout travado — destravar" : "Travar layout"}
       </button>
-      <button className="botao" onClick={p.aoReporLayout} disabled={p.travado} title="Repõe a ordem e a visibilidade originais dos painéis">
+      <button
+        className="botao"
+        onClick={p.aoReporLayout}
+        disabled={p.travado || p.somenteLeitura}
+        title={p.somenteLeitura ? tituloSoLeitura : "Repõe a ordem e a visibilidade originais dos painéis"}
+      >
         Repor layout
       </button>
       <span className="toolbar-tema">
@@ -89,7 +161,8 @@ export default function Toolbar(p: Propriedades) {
           id="seletor-tema"
           value={p.tema}
           onChange={(e) => p.aoMudarTema(e.target.value)}
-          title="Tema da interface — claro por omissão"
+          disabled={p.somenteLeitura}
+          title={p.somenteLeitura ? tituloSoLeitura : "Tema da interface — claro por omissão"}
         >
           {TEMAS_EMBUTIDOS.map((tema) => (
             <option key={tema.id} value={tema.id} title={tema.descricao}>
@@ -98,7 +171,12 @@ export default function Toolbar(p: Propriedades) {
           ))}
           <option value={TEMA_PERSONALIZADO_ID}>Personalizado</option>
         </select>
-        <button className="botao" onClick={p.aoPersonalizarTema}>
+        <button
+          className="botao"
+          onClick={p.aoPersonalizarTema}
+          disabled={p.somenteLeitura}
+          title={p.somenteLeitura ? tituloSoLeitura : undefined}
+        >
           Personalizar cores
         </button>
       </span>

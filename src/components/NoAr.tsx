@@ -6,6 +6,8 @@ interface Propriedades {
   modoExemplo: boolean;
   /** Estado real do motor (null = ainda sem backend). */
   estado: EstadoMotor | null;
+  /** Só leitura (sem sessão, ou Visitante): os botões de ação ficam desabilitados. */
+  somenteLeitura: boolean;
   aoPular: () => void;
   aoRegistar: () => void;
   aoPausarRetomar: () => void;
@@ -34,11 +36,14 @@ function formatarHoraFim(restanteMs: number | null): string {
 export default function NoAr({
   modoExemplo,
   estado,
+  somenteLeitura,
   aoPular,
   aoRegistar,
   aoPausarRetomar,
   aoParar,
 }: Propriedades) {
+  const tituloSoLeitura =
+    "Só leitura — inicie sessão como Operador ou Administrador para operar o ar.";
   if (!estado || modoExemplo) {
     const noAr = NO_AR_EXEMPLO;
     const percentagem = Math.round(
@@ -84,10 +89,20 @@ export default function NoAr({
           Próximo: <b>{noAr.proxima}</b>
         </p>
         <div className="acoes">
-          <button className="botao botao-primario" onClick={aoPular}>
+          <button
+            className="botao botao-primario"
+            onClick={aoPular}
+            disabled={somenteLeitura}
+            title={somenteLeitura ? tituloSoLeitura : undefined}
+          >
             Pular
           </button>
-          <button className="botao" onClick={aoRegistar}>
+          <button
+            className="botao"
+            onClick={aoRegistar}
+            disabled={somenteLeitura}
+            title={somenteLeitura ? tituloSoLeitura : undefined}
+          >
             Registar execução
           </button>
         </div>
@@ -177,16 +192,36 @@ export default function NoAr({
         </p>
       )}
       <div className="acoes">
-        <button className="botao botao-primario" onClick={aoPular}>
+        <button
+          className="botao botao-primario"
+          onClick={aoPular}
+          disabled={somenteLeitura}
+          title={somenteLeitura ? tituloSoLeitura : undefined}
+        >
           Pular
         </button>
-        <button className="botao" onClick={aoPausarRetomar}>
+        <button
+          className="botao"
+          onClick={aoPausarRetomar}
+          disabled={somenteLeitura}
+          title={somenteLeitura ? tituloSoLeitura : undefined}
+        >
           {estado.pausado ? "Retomar" : "Pausar"}
         </button>
-        <button className="botao" onClick={aoParar}>
+        <button
+          className="botao"
+          onClick={aoParar}
+          disabled={somenteLeitura}
+          title={somenteLeitura ? tituloSoLeitura : undefined}
+        >
           Parar
         </button>
-        <button className="botao" onClick={aoRegistar}>
+        <button
+          className="botao"
+          onClick={aoRegistar}
+          disabled={somenteLeitura}
+          title={somenteLeitura ? tituloSoLeitura : undefined}
+        >
           Registar execução
         </button>
       </div>

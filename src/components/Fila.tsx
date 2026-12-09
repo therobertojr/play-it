@@ -5,9 +5,14 @@
 // (faixa vermelha + selo) e o que vem a seguir, por ordem de execução
 // — o primeiro leva o selo PROX e borda verde. O operador pode
 // reordenar com as setas ↑/↓ ou arrastando a linha; a ordem passa a
-// valer no motor. Só se mostram os itens até `horasFuturo` horas a
-// partir do item atual (omissão 6 h). Quando o operador rola para
-// longe do item atual, aparece o botão “Voltar ao agora”.
+// valer no motor. Quando o operador rola para longe do item atual,
+// aparece o botão “Voltar ao agora”.
+//
+// AU-A12: o filtro "horas no futuro" está escondido — o motor ainda
+// não indica a hora de cada item (todos chegam como "--:--"), por
+// isso o filtro não filtrava nada e mostrava o dia inteiro. Quando
+// o agendador passar a indicar a hora de cada item, o controle volta
+// (o valor guardado em `horasFuturo` continua nas preferências).
 //
 // Cada linha tem faixa lateral de 4 px + chip com o código do tipo
 // (MUS, COM, VIN, …) — nunca só cor. A legenda das cores fica no
@@ -27,12 +32,6 @@ const TIPOS_LEGENDA = [
   "texto",
   "pausa",
 ] as const;
-
-function minutosDe(hora: string): number | null {
-  const m = /^(\d{1,2}):(\d{2})/.exec(hora.trim());
-  if (!m) return null;
-  return Number(m[1]) * 60 + Number(m[2]);
-}
 
 /** Chip do tipo: código curto (MUS, COM, …) + rótulo completo em tooltip. */
 function ChipTipo({ tipo }: { tipo: string }) {
@@ -54,12 +53,12 @@ interface Propriedades {
   /** Já executados, do mais antigo ao mais recente. */
   executados: BlocoExecutado[];
   executadosVisiveis: number;
-  horasFuturo: number;
   aoMudarExecutadosVisiveis: (n: number) => void;
-  aoMudarHorasFuturo: (h: number) => void;
   aoMover: (de: number, para: number) => void;
   /** Com o layout travado, reordenar fica desabilitado. */
   travado: boolean;
+  /** Só leitura (sem sessão, ou Visitante): reordenar e o filtro ficam desabilitados. */
+  somenteLeitura: boolean;
   modoExemplo: boolean;
 }
 
@@ -68,11 +67,10 @@ export default function Fila({
   proximos,
   executados,
   executadosVisiveis,
-  horasFuturo,
   aoMudarExecutadosVisiveis,
-  aoMudarHorasFuturo,
   aoMover,
   travado,
+  somenteLeitura,
   modoExemplo,
 }: Propriedades) {
   const listaRef = useRef<HTMLDivElement>(null);
@@ -80,19 +78,9 @@ export default function Fila({
   const arrastarDe = useRef<number | null>(null);
   const [afastado, setAfastado] = useState(false);
 
-  // Hora de referência: a do item atual (ou a do primeiro da fila).
-  const referencia = atual?.hora ?? proximos[0]?.hora ?? null;
-  const refMin = referencia ? minutosDe(referencia) : null;
-  const visiveis =
-    refMin === null
-      ? proximos
-      : proximos.filter((item) => {
-          const min = minutosDe(item.hora);
-          if (min === null) return true;
-          const diferenca = min - refMin;
-          return diferenca >= 0 && diferenca < horasFuturo * 60;
-        });
-  const escondidos = proximos.length - visiveis.length;
+  // AU-A12: sem a hora real de cada item, não há filtro — mostra-se
+  // a fila toda (ver o comentário no topo do ficheiro).
+  const visiveis = proximos;
 
   const verificarAfastamento = useCallback(() => {
     const lista = listaRef.current;
@@ -130,25 +118,15 @@ export default function Fila({
             max={20}
             value={executadosVisiveis}
             aria-label="Quantos áudios já executados mostrar"
+            disabled={somenteLeitura}
+            title={somenteLeitura ? "Só leitura — inicie sessão como Operador ou Administrador para mudar o layout." : undefined}
             onChange={(e) => aoMudarExecutadosVisiveis(Number(e.target.value))}
-          />
-        </label>
-        <label>
-          Horas no futuro
-          <input
-            type="number"
-            min={1}
-            max={24}
-            value={horasFuturo}
-            aria-label="Quantas horas no futuro mostrar"
-            onChange={(e) => aoMudarHorasFuturo(Number(e.target.value))}
           />
         </label>
         <span className="fila-config-nota">
           {modoExemplo ? "Modo de exemplo. " : ""}
-          {escondidos > 0
-            ? `${escondidos} item(ns) além das próximas ${horasFuturo} h escondidos.`
-            : `A mostrar as próximas ${horasFuturo} h.`}
+          A mostrar a fila toda. O filtro de horas no futuro fica
+          indisponível até o motor indicar a hora de cada item.
         </span>
       </div>
 
@@ -205,7 +183,7 @@ export default function Fila({
         <h3 className="fila-secao">A seguir</h3>
         {visiveis.length === 0 ? (
           <p style={{ color: "var(--texto-fraco)" }}>
-            Nada nas próximas {horasFuturo} h — carregue o mapa do dia.
+            Nada na fila — carregue o mapa do dia.
           </p>
         ) : (
           <ul className="lista">
@@ -217,7 +195,7 @@ export default function Fila({
                 <li
                   key={`${item.hora}-${item.titulo}-${indice}`}
                   className={`tipo-${item.tipo} ${eProximo ? "linha-proximo" : ""} ${item.erro ? "linha-erro" : ""}`}
-                  draggable={!travado}
+                  draggable={!travado && !somenteLeitura}
                   onDragStart={() => {
                     arrastarDe.current = indice;
                   }}
@@ -244,7 +222,7 @@ export default function Fila({
                     <button
                       type="button"
                       className="botao-mini"
-                      disabled={travado || indice === 0}
+                      disabled={travado || somenteLeitura || indice === 0}
                       title="Subir (toca mais cedo)"
                       aria-label={`Subir ${item.titulo}`}
                       onClick={() => aoMover(indice, indice - 1)}
@@ -254,7 +232,7 @@ export default function Fila({
                     <button
                       type="button"
                       className="botao-mini"
-                      disabled={travado || indice === proximos.length - 1}
+                      disabled={travado || somenteLeitura || indice === proximos.length - 1}
                       title="Descer (toca mais tarde)"
                       aria-label={`Descer ${item.titulo}`}
                       onClick={() => aoMover(indice, indice + 1)}
@@ -291,6 +269,11 @@ export default function Fila({
       {travado && (
         <p style={{ color: "var(--texto-fraco)", fontSize: 12, margin: "8px 0 0" }}>
           Layout travado — destrave na barra de ferramentas para reordenar a fila.
+        </p>
+      )}
+      {somenteLeitura && (
+        <p style={{ color: "var(--texto-fraco)", fontSize: 12, margin: "8px 0 0" }}>
+          Só leitura — inicie sessão como Operador ou Administrador para reordenar a fila.
         </p>
       )}
     </section>
