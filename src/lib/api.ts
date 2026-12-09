@@ -7,18 +7,26 @@
 // devolve `null` e a UI usa os dados de exemplo de `src/lib/exemplo.ts`.
 //
 // Nomes dos comandos — têm de ser EXATAMENTE estes em src-tauri/src/lib.rs:
-//   motor_carregar_mapa, motor_estado, motor_log_csv, motor_tocar,
+//   motor_carregar_mapa, motor_carregar_grade, motor_verificar_agendador,
+//   motor_estado, motor_log_csv, motor_tocar,
 //   motor_pausar, motor_retomar, motor_parar, motor_pular,
 //   motor_limpar_fila, motor_adicionar_manual, motor_botoneria,
 //   motor_mover_fila, motor_definir_volume_atual/fila,
 //   motor_definir_repetir_atual/fila, motor_disparar_pasta,
+//   escolher_mapa, escolher_pasta, sugerir_mapa_do_dia,
+//   pasta_base_por_omissao, preparar_base,
+//   ler_preferencias, guardar_preferencias,
 //   listar_pastas, guardar_pastas, listar_icones,
 //   ler_config_layout, guardar_config_layout,
 //   motor_iniciar_audio, motor_parar_audio, motor_dispositivos,
 //   motor_gravar_mix, motor_renderizar_offline,
 //   carregar_mapa, registrar_execucao, versao_core,
 //   listar_ficheiros_registados, guardar_registo_ficheiro,
-//   remover_registo_ficheiro, importar_sidecars
+//   remover_registo_ficheiro, importar_sidecars,
+//   iniciar_sessao_operador, encerrar_sessao_operador, sessao_operador,
+//   listar_operadores, alterar_senha_operador,
+//   criar_operador, repor_senha_operador, desativar_operador,
+//   ativar_operador
 
 import { invoke } from "@tauri-apps/api/core";
 
@@ -61,16 +69,56 @@ export interface EstadoMotor {
   silencio_ms: number;
   emergencia_ativa: boolean;
   total_log: number;
+  /** ID do bloco operacional que cobre a hora atual, quando há agenda. */
+  bloco_atual?: string | null;
+  /** Avisos do agendador para a UI (últimos 8). */
+  avisos_agenda?: string[];
 }
 
-/** Carrega o mapa do dia no motor e devolve (estado, avisos do parser). */
+/** Estado do agendador (ver `motor_verificar_agendador`). */
+export interface EstadoAgendador {
+  estado: EstadoMotor;
+  repostos: number;
+  trocarDia: boolean;
+  mapaSugerido: string | null;
+}
+
+/** Carrega o mapa do dia no motor e devolve (estado, avisos do parser).
+ * `automatico = true` só nas cargas do sistema (arranque e virar do
+ * dia): não precisa de sessão de operador (A1). */
 export function motorCarregarMapa(
   caminhoMapa: string,
   pastaBase: string,
+  automatico?: boolean,
 ): Promise<[EstadoMotor, string[]] | null> {
   return invocar<[EstadoMotor, string[]]>("motor_carregar_mapa", {
     caminhoMapa,
     pastaBase,
+    automatico,
+  });
+}
+
+/**
+ * Avalia o relógio operacional (~1×/s) e repõe a grade quando a fila
+ * está curta (no máximo 1×/30 s). `trocarDia` a `true` com
+ * `mapaSugerido` significa que a agenda é de outro dia e o bloco
+ * noturno já terminou: a UI deve carregar o mapa do dia seguinte.
+ */
+export function motorVerificarAgendador(): Promise<EstadoAgendador | null> {
+  return invocar<EstadoAgendador>("motor_verificar_agendador");
+}
+
+/** Carrega uma grade musical (.txt com linhas BLOCO) no motor.
+ * `automatico` como em `motorCarregarMapa` (A1). */
+export function motorCarregarGrade(
+  caminhoGrade: string,
+  pastaBase: string,
+  automatico?: boolean,
+): Promise<[EstadoMotor, string[], number] | null> {
+  return invocar<[EstadoMotor, string[], number]>("motor_carregar_grade", {
+    caminhoGrade,
+    pastaBase,
+    automatico,
   });
 }
 
@@ -237,6 +285,16 @@ export function motorGravarMix(
   return invocar<string>("motor_gravar_mix", { ligar, pasta, corteMs });
 }
 
+/** Erro persistente da gravação do mix (AU-A4), se houver. */
+export function motorErroGravacao(): Promise<string | null> {
+  return invocar<string>("motor_erro_gravacao");
+}
+
+/** Limpa o erro persistente da gravação (banner dispensado). */
+export function motorLimparErroGravacao(): Promise<void> {
+  return invocar<void>("motor_limpar_erro_gravacao").then(() => undefined);
+}
+
 /** Renderiza o motor, sem hardware, para um WAV. Devolve "caminho|sha256|duracao_ms". */
 export function motorRenderizarOffline(
   segundos: number,
@@ -250,18 +308,188 @@ export function carregarMapa(caminho: string): Promise<string[] | null> {
   return invocar<string[]>("carregar_mapa", { caminho });
 }
 
-/** Regista uma execução manual no log do motor. */
+// ─── Mapa do dia e seletores (AU-C1, AU-A3) ──────────────────────────
+//
+// O mapa do dia nunca é fixo: ao arranque sugere-se o arquivo do
+// dia (ordem: data completa → dia do mês → dia da semana → genérico)
+// e o operador pode sempre escolher outro ficheiro no seletor
+// nativo. Todos os caminhos passam pelo seletor do sistema.
+
+/** Preferências guardadas (último mapa e pasta base). */
+export interface Preferencias {
+  ultimoMapa?: string | null;
+  pastaBase?: string | null;
+}
+
+/** Resultado de `preparar_base`: pastas registadas e emergência. */
+export interface PreparacaoBase {
+  pastas: PastaRegistada[];
+  emergenciaVazia: boolean;
+  emergenciaTotal: number;
+  pastaBase: string;
+}
+
+/** Abre o seletor nativo de ficheiros para o mapa do dia (.txt). */
+export function escolherMapa(): Promise<string | null> {
+  return invocar<string>("escolher_mapa");
+}
+
+/** Abre o seletor nativo de pastas. */
+export function escolherPasta(): Promise<string | null> {
+  return invocar<string>("escolher_pasta");
+}
+
+/** Sugere o mapa do dia para a pasta base (ou `null` se não houver nenhum). */
+export function sugerirMapaDoDia(pastaBase: string): Promise<string | null> {
+  return invocar<string>("sugerir_mapa_do_dia", { pastaBase });
+}
+
+/** Pasta base da rádio por omissão (`~/Radio`). */
+export function pastaBasePorOmissao(): Promise<string | null> {
+  return invocar<string>("pasta_base_por_omissao");
+}
+
+/**
+ * Prepara a pasta base (pastas, códigos, cadastros) sem carregar
+ * nenhum mapa — é o que permite aos Spaces disparar ao arranque.
+ * `automatico = true` só no arranque do sistema (A1).
+ */
+export function prepararBase(
+  pastaBase: string,
+  automatico?: boolean,
+): Promise<PreparacaoBase | null> {
+  return invocar<PreparacaoBase>("preparar_base", { pastaBase, automatico });
+}
+
+/** Preferências guardadas (último mapa e pasta base). */
+export function lerPreferencias(): Promise<Preferencias | null> {
+  return invocar<Preferencias>("ler_preferencias");
+}
+
+/** Guarda as preferências (último mapa e pasta base). */
+export function guardarPreferencias(preferencias: Preferencias): Promise<void> {
+  return invocar<void>("guardar_preferencias", { preferencias }).then(
+    () => undefined,
+  );
+}
+
+/** Regista uma execução manual no log do motor.
+ * M2: o operador é o da sessão, no backend — a UI já não o passa. */
 export function registrarExecucao(
   descricao: string,
   origem: string,
-  operador: string,
 ): Promise<string | null> {
-  return invocar<string>("registrar_execucao", { descricao, origem, operador });
+  return invocar<string>("registrar_execucao", { descricao, origem });
 }
 
 /** Versão/origem do radio-core ligado a este build. */
 export function versaoCore(): Promise<string | null> {
   return invocar<string>("versao_core");
+}
+
+// ─── Sessão do operador (login — 0.4, AU-C3) ─────────────────────────
+//
+// A tela de login usa estes comandos: `iniciarSessaoOperador` abre a
+// sessão (e define o operador do log), `sessaoOperador` diz quem está
+// a operar, `listarOperadores` lista quem pode iniciar sessão (sem o
+// hash da senha) e `alterarSenhaOperador` faz a troca forçada da senha
+// temporária. Os erros do backend propagam-se (ex.: "Senha incorreta")
+// para a UI mostrar a mensagem exata.
+
+/** Sessão aberta: nome, nível e se a senha é temporária. */
+export interface SessaoInfo {
+  nome: string;
+  /** "admin" | "operador" | "visitante". */
+  nivel: string;
+  trocarSenha: boolean;
+}
+
+/** Operador do banco local, sem o hash da senha. */
+export interface Operador {
+  id: number;
+  nome: string;
+  nivel: string;
+  ativo: boolean;
+  trocarSenha: boolean;
+}
+
+/** Inicia a sessão do operador e define o operador do log. */
+export async function iniciarSessaoOperador(
+  nome: string,
+  senha: string,
+): Promise<SessaoInfo> {
+  return invoke<SessaoInfo>("iniciar_sessao_operador", { nome, senha });
+}
+
+/** Encerra a sessão (o log volta a "sem operador"). */
+export async function encerrarSessaoOperador(): Promise<void> {
+  return invoke<void>("encerrar_sessao_operador");
+}
+
+/** Sessão atual, se houver. */
+export function sessaoOperador(): Promise<SessaoInfo | null> {
+  return invocar<SessaoInfo>("sessao_operador");
+}
+
+/** Operadores do banco local (o backend envia os campos em snake_case). */
+export async function listarOperadores(): Promise<Operador[]> {
+  const lista = await invoke<Array<Record<string, unknown>>>(
+    "listar_operadores",
+  );
+  return lista.map((o) => ({
+    id: o["id"] as number,
+    nome: o["nome"] as string,
+    nivel: o["nivel"] as string,
+    ativo: o["ativo"] as boolean,
+    trocarSenha: o["trocar_senha"] as boolean,
+  }));
+}
+
+/** Altera a senha do próprio operador (precisa da senha atual). */
+export async function alterarSenhaOperador(
+  nome: string,
+  senhaAtual: string,
+  senhaNova: string,
+): Promise<void> {
+  return invoke<void>("alterar_senha_operador", {
+    nome,
+    senhaAtual,
+    senhaNova,
+  });
+}
+
+/**
+ * Cria um operador (só Admin). `nivel` é "admin" | "operador" |
+ * "visitante". Devolve o operador criado, sem o hash da senha.
+ */
+export async function criarOperador(
+  nome: string,
+  senha: string,
+  nivel: string,
+): Promise<Operador> {
+  return invoke<Operador>("criar_operador", { nome, senha, nivel });
+}
+
+/**
+ * Repõe a senha de um operador (só Admin). A senha reposta é
+ * temporária: o operador é obrigado a trocá-la no próximo login,
+ * antes de operar.
+ */
+export async function reporSenhaOperador(
+  nome: string,
+  novaSenha: string,
+): Promise<void> {
+  return invoke<void>("repor_senha_operador", { nome, novaSenha });
+}
+
+/** Desativa um operador (só Admin): deixa de conseguir autenticar. */
+export async function desativarOperador(nome: string): Promise<void> {
+  return invoke<void>("desativar_operador", { nome });
+}
+
+/** Reativa um operador desativado (só Admin). */
+export async function ativarOperador(nome: string): Promise<void> {
+  return invoke<void>("ativar_operador", { nome });
 }
 
 // ─── Ficheiros registados (`registos.json`) ──────────────────────────
@@ -338,4 +566,14 @@ export async function removerRegistoFicheiro(
  */
 export async function importarSidecars(pastaBase: string): Promise<number> {
   return invoke<number>("importar_sidecars", { pastaBase });
+}
+
+/**
+ * Verifica a pasta Entrada e o registo central (AU-A11): re-lê
+ * `registos.json` e importa os sidecars novos da Entrada. Devolve
+ * quantos ficheiros foram indexados nesta verificação (0 = nada
+ * de novo). A UI chama de 15 em 15 s.
+ */
+export function verificarEntrada(pastaBase: string): Promise<number | null> {
+  return invocar<number>("verificar_entrada", { pastaBase });
 }

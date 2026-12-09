@@ -44,15 +44,12 @@ export interface LayoutPrefs {
   travado: boolean;
   /** Quantos áudios já executados mostrar na Fila (0–20). */
   executadosVisiveis: number;
-  /** Quantas horas no futuro mostrar na Fila (1–24). */
-  horasFuturo: number;
   /**
-   * Papel do operador nesta sessão (provisório): `true` = administrador,
-   * pode criar/editar/remover pastas no Gestor. O login de operadores
-   * com papéis ainda não está ligado à UI — quando estiver, este flag
-   * passa a vir do login (ver `docs/EXECUCAO.md`).
+   * Quantas horas no futuro mostrar na Fila (1–24). O controle
+   * está escondido (AU-A12) até o motor indicar a hora de cada
+   * item — o valor fica guardado para o agendador o voltar a usar.
    */
-  admin: boolean;
+  horasFuturo: number;
   /** Volume por botão dos Spaces (chave `aba:código`, 0–100). */
   volumes: Record<string, number>;
   /** Loop por botão dos Spaces (chave `aba:código`). */
@@ -78,7 +75,6 @@ export const LAYOUT_OMISSAO: LayoutPrefs = {
   travado: false,
   executadosVisiveis: 5,
   horasFuturo: 6,
-  admin: false,
   volumes: {},
   loops: {},
   spacesExtras: {},
@@ -119,7 +115,6 @@ export function normalizarLayout(parcial: Partial<LayoutPrefs>): LayoutPrefs {
       24,
       LAYOUT_OMISSAO.horasFuturo,
     ),
-    admin: parcial.admin === true,
     volumes: parcial.volumes ?? {},
     loops: parcial.loops ?? {},
     spacesExtras: parcial.spacesExtras ?? {},
