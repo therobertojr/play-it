@@ -159,7 +159,10 @@ SectionEnd
 ; nome. Usa QuietUninstallString e, se não existir, UninstallString com
 ; /quiet /norestart. Se não encontrar nada, avisa em vez de falhar em
 ; silêncio (AU-A8, 1.10).
-Function DesinstalarApp
+; Só é chamada na secção de desinstalação, por isso o nome tem o
+; prefixo "un." exigido pelo NSIS (sem ele o makensis aborta com
+; "Call must be used with function names starting with un.").
+Function un.DesinstalarApp
   Exch $R0
   Push $R1
   Push $R2
@@ -218,11 +221,11 @@ Section "Uninstall"
   ${EndIf}
 
   Push "Play It!"
-  Call DesinstalarApp
+  Call un.DesinstalarApp
   Push "Make It!"
-  Call DesinstalarApp
+  Call un.DesinstalarApp
   Push "Record It!"
-  Call DesinstalarApp
+  Call un.DesinstalarApp
 
   Delete "$SMPROGRAMS\${SUITE_NOME}\Play It!.lnk"
   Delete "$SMPROGRAMS\${SUITE_NOME}\Make It!.lnk"
