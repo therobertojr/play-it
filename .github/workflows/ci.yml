@@ -15,6 +15,7 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   build:
@@ -40,23 +41,84 @@ jobs:
       - name: Rust estável
         uses: dtolnay/rust-toolchain@stable
 
+      # Lista base de dependências de build UNIFICADA nos 3 apps (AU-M7):
+      # webkit/gtk (janela Tauri), ayatana-appindicator (build, sem tray
+      # em runtime), librsvg, ssl, soup, javascriptcore, asound (áudio
+      # ALSA), patchelf + pkg-config (build). O ffmpeg aqui é só para os
+      # testes; em runtime usa-se o sidecar embutido (passo "Descarregar
+      # ffmpeg estático", logo abaixo, ANTES do cargo test — NF-C1: o
+      # build script do Tauri exige o sidecar e o teste falha sem ele).
       - name: Dependências Tauri (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
             libssl-dev \
-            pkg-config \
-            libgtk-3-dev \
+            libsoup-3.0-dev \
+            javascriptcoregtk-4.1-dev \
             libasound2-dev \
+            patchelf \
+            pkg-config \
             ffmpeg
 
-      - name: Instalar ffmpeg (Windows)
+      - name: Instalar ffmpeg (Windows, testes)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y
+
+      # ffmpeg estático embutido como sidecar (0.7, D3): descarregado em
+      # build-time, NUNCA commitado — o binário vai para
+      # src-tauri/binaries/play-it-ffmpeg-<target> (ver tauri.conf.json >
+      # bundle.externalBin e docs/EMPACOTAMENTO.md). Build fixado
+      # (gyan.dev 9.1 essentials) com verificação SHA-256.
+      #
+      # NF-C1: este passo TEM de correr ANTES do `cargo test` — o build
+      # script do Tauri (`tauri-build`, `copy_binaries`) exige o sidecar
+      # e aborta sem ele ("resource path 'binaries/play-it-ffmpeg-...' doesn't
+      # exist"), por isso numa checkout limpa o teste falhava sempre.
+      - name: Descarregar ffmpeg estático (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          FFMPEG_URL: https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip
+          FFMPEG_SHA256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd
+        run: |
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Invoke-WebRequest -Uri $env:FFMPEG_URL -OutFile ffmpeg.zip
+          $hash = (Get-FileHash ffmpeg.zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:FFMPEG_SHA256) { Write-Error "SHA-256 do ffmpeg não confere: $hash"; exit 1 }
+          # Conferência cruzada com o .sha256 publicado pelo fornecedor.
+          try {
+            Invoke-WebRequest -Uri "$env:FFMPEG_URL.sha256" -OutFile ffmpeg.zip.sha256
+            $publicado = (Get-Content ffmpeg.zip.sha256).Split(" ")[0].Trim().ToLower()
+            if ($publicado -ne $env:FFMPEG_SHA256) { Write-Error "SHA-256 publicado pelo fornecedor diverge do fixado: $publicado"; exit 1 }
+          } catch { Write-Host "AVISO: não foi possível ler o .sha256 publicado; fica a verificação do valor fixado." }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dl
+          $exe = Get-ChildItem ffmpeg-dl/*/bin/ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { Write-Error "ffmpeg.exe não encontrado no zip descarregado."; exit 1 }
+          Copy-Item $exe.FullName src-tauri/binaries/play-it-ffmpeg-x86_64-pc-windows-msvc.exe
+          src-tauri/binaries/play-it-ffmpeg-x86_64-pc-windows-msvc.exe -version
+
+      # ffmpeg estático embutido como sidecar (0.7, D3): build "release"
+      # do John Van Sickle, versão FIXADA na URL (7.0.2 — NF-M1; antes
+      # era a URL flutuante `ffmpeg-release-amd64-static.tar.xz`).
+      # O fornecedor NÃO publica `.md5` para o ficheiro versionado (só
+      # para o flutuante) — a verificação é a versão após o download:
+      # o binário extraído tem de se identificar como `7.0.2-static`.
+      # Também antes do `cargo test` (NF-C1, ver o passo do Windows).
+      - name: Descarregar ffmpeg estático (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p src-tauri/binaries
+          curl -fsSLO https://johnvansickle.com/ffmpeg/releases/ffmpeg-7.0.2-amd64-static.tar.xz
+          tar --no-same-owner -xf ffmpeg-7.0.2-amd64-static.tar.xz
+          ./ffmpeg-7.0.2-amd64-static/ffmpeg -version | grep -q "7.0.2-static" || { echo "ERRO: o ffmpeg descarregado não é o 7.0.2 esperado."; exit 1; }
+          cp ffmpeg-7.0.2-amd64-static/ffmpeg src-tauri/binaries/play-it-ffmpeg-x86_64-unknown-linux-gnu
+          chmod +x src-tauri/binaries/play-it-ffmpeg-x86_64-unknown-linux-gnu
+          src-tauri/binaries/play-it-ffmpeg-x86_64-unknown-linux-gnu -version
 
       - name: npm ci
         run: npm ci
@@ -65,14 +127,14 @@ jobs:
         run: npm run build
 
       - name: cargo test (src-tauri)
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          # Windows gera .msi; Linux gera .deb e .AppImage
+          # Windows gera .msi; Linux gera .deb
           # (ver src-tauri/tauri.conf.json > bundle.targets).
           args: --verbose
 
