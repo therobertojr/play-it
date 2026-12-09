@@ -1,5 +1,5 @@
 {
-    "$schema": "../gen/schemas/config-schema.json",
+    "$schema": "https://schema.tauri.app/config/2",
     "app": {
         "security": {
             "csp": "default-src 'self'; img-src 'self' asset: https://asset.localhost; style-src 'self' 'unsafe-inline'"
@@ -24,6 +24,10 @@
     "bundle": {
         "active": true,
         "category": "Music",
+        "copyright": "Copyright (c) 2026 Roberto Oliveira de Lima Junior",
+        "externalBin": [
+            "binaries/play-it-ffmpeg"
+        ],
         "icon": [
             "icons/32x32.png",
             "icons/128x128.png",
@@ -31,15 +35,32 @@
             "icons/icon.png",
             "icons/icon.ico"
         ],
-        "copyright": "Copyright (c) 2026 Roberto Oliveira de Lima Junior",
+        "linux": {
+            "deb": {
+                "depends": [
+                    "libasound2"
+                ],
+                "postInstallScript": "deb/postinst.sh",
+                "postRemoveScript": "deb/postrm.sh"
+            }
+        },
         "longDescription": "Play It! — Automação/playout de rádio 24/7, offline, Windows e Linux. Lê mapas comerciais e grades musicais em .txt puro, toca a programação do dia e regista o que foi ao ar para o Record It!.",
+        "resources": {
+            "../THIRD-PARTY-LICENSES.md": "THIRD-PARTY-LICENSES.md"
+        },
         "shortDescription": "Automação/playout de rádio 24/7",
         "targets": [
             "msi",
-            "deb",
-            "appimage"
-        ]
+            "deb"
+        ],
+        "windows": {
+            "webviewInstallMode": {
+                "silent": true,
+                "type": "embedBootstrapper"
+            }
+        }
     },
     "identifier": "com.therobertojr.playit",
-    "productName": "Play It!"
+    "productName": "Play It!",
+    "version": "0.1.0"
 }

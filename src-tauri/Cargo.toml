@@ -21,6 +21,7 @@ cpal = "0.15"
 # (branch main). Enquanto os 4 repos não estiverem publicados, ver o
 # README (secção "radio-core local por path") para usar a cópia local.
 radio-core = { git = "https://github.com/therobertojr/radio-core", branch = "main" }
+tauri-plugin-dialog = "2"
 
 [profile.release]
 lto = true
