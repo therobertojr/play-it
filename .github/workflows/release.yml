@@ -181,21 +181,28 @@ jobs:
           # renomeado para o nome canónico que o pacote unificado espera
           # (AU-M4): "<pacote>_<versão da app>_amd64.deb". O download é pelo
           # nome EXATO do .deb do CI — e o Tauri nomeia o .deb pelo
-          # nome do pacote Cargo, em minúsculas
-          # ("<pacote>_<versão>_amd64.deb": `play-it_…`, `make-it_…`,
-          # `record-it_…`), NÃO pelo nome do programa ("Play It!_…"
-          # nunca existe: foi o que partiu o job Linux da v0.2.0-beta.1
-          # — C10). O glob '*.deb' apanhava também os .deb canónicos
+          # nome do programa (productName: "Play It!_…", "Make It!_…",
+          # "Record It!_…"), NÃO pelo nome do pacote Cargo em
+          # minúsculas. A versão anterior deste passo procurava
+          # "<pacote>_…_amd64.deb" (C10, 7747d73) e nunca encontrava
+          # nada — foi o que partiu o job Linux da run #4 da
+          # v0.2.0-beta.1, embora os 3 .deb já estivessem publicados.
+          # O glob '*.deb' apanhava também os .deb canónicos
           # republicados na Release da suíte e o passo falhava a
           # contar 4 em vez de 1 (run #2). O nome canónico difere do
           # nome do CI, por isso o job já não republica os .deb
           # individuais — só o .tar.gz.
           for spec in "therobertojr/play-it play-it" "therobertojr/make-it make-it" "therobertojr/record-it record-it"; do
             repo="${spec%% *}"; pacote="${spec##* }"
+            case "$pacote" in
+              play-it) nome="Play It!" ;;
+              make-it) nome="Make It!" ;;
+              record-it) nome="Record It!" ;;
+            esac
             dir="instalador/linux/tmp-$pacote"
             ok=0
             for t in $(seq 1 30); do
-              if gh release download "$TAG" --repo "$repo" --pattern "${pacote}_${VERSAO_APP}_amd64.deb" --dir "$dir" --clobber; then
+              if gh release download "$TAG" --repo "$repo" --pattern "${nome}_${VERSAO_APP}_amd64.deb" --dir "$dir" --clobber; then
                 ok=1; break
               fi
               echo "À espera dos instaladores de $repo (tentativa $t/30)..."
