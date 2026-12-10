@@ -30,10 +30,13 @@ name: Release — Instalador unificado
 # Se uma Release trouxer mais do que um .msi/.deb por app com o nome
 # exato, o workflow falha em vez de adivinhar.
 #
-# EXCEÇÃO v0.2.0-beta.1 (só o play-it): o .msi foi carregado na Release
-# pela interface web do GitHub, que higieniza o nome do asset — ver o
-# comentário no passo de download do job Windows; o padrão lá é o nome
-# higienizado e o rename repõe o nome exacto que o NSIS espera.
+# NOMES REAIS HIGIENIZADOS (v0.2.0-beta.1): o GitHub higieniza o nome
+# REAL de TODOS os assets (espaços e `!` viram `.`); o nome bonito
+# ("Play It!_…") é só o rótulo de exibição na página da Release e NÃO
+# é o nome do ficheiro. Por isso os padrões de download usam os nomes
+# reais higienizados ("Play.It._…", "Make.It._…", "Record.It._…") e
+# os renames repõem os nomes canónicos exactos que o NSIS / o pacote
+# Linux esperam — ver os comentários nos passos de download.
 #
 # DUAS VERSÕES (v0.2.0-beta.1): a VERSÃO DA TAG é a tag sem "v"
 # (`0.2.0-beta.1`) — dá o nome ao .exe unificado, ao .tar.gz e ao
@@ -100,23 +103,28 @@ jobs:
           # do asset como ele está publicado na Release da app (não pelo glob
           # "*.msi": o glob apanhava também os .msi republicados na Release da
           # suíte e o passo falhava a contar mais do que um num re-run).
-          # EXCEÇÃO (v0.2.0-beta.1, só o play-it): o .msi do Play It! teve de
-          # ser carregado na Release pela interface web do GitHub (o CI não o
+          # NOMES REAIS HIGIENIZADOS (v0.2.0-beta.1): o GitHub higieniza o
+          # nome REAL de TODOS os assets (espaços e `!` viram `.`); o nome
+          # bonito ("Play It!_…") é só o rótulo de exibição na página da
+          # Release e NÃO é o nome do ficheiro. O `gh release download
+          # --pattern` casa com o nome real, por isso os padrões aqui são
+          # os higienizados ("Play.It._…", "Make.It._…", "Record.It._…").
+          # O .msi do play-it foi carregado pela interface web (o CI não o
           # consegue publicar — 403 "Resource not accessible by integration"
-          # no passo de publicação) e a web UI HIGIENIZA o nome do asset
-          # (espaços e `!` viram `.`), por isso o asset está como
-          # "Play.It._0.2.0_x64_pt-BR.msi" e o padrão de download do play-it
-          # é o nome higienizado. O Move-Item abaixo repõe o nome exacto que
-          # o .nsi espera. Contorno de uma só versão: quando o CI voltar a
-          # publicar o .msi (nome exacto, via API), o padrão do play-it tem
-          # de voltar ao nome exacto — e depois de o asset higienizado ser
-          # apagado da Release, um re-run deste dispatch para esta tag já
-          # não o encontra (seria preciso reverter o padrão primeiro).
+          # no passo de publicação), mas os outros 5 também estão
+          # higienizados — foi o que partiu o dispatch #5: só o padrão do
+          # play-it (correcção 8) casava. O Move-Item abaixo repõe o nome
+          # exacto que o .nsi espera. Contorno de uma só versão: quando o
+          # CI voltar a publicar os .msi (nome exacto, via API), os padrões
+          # têm de voltar aos nomes exactos — e depois de os assets
+          # higienizados serem apagados das Releases, um re-run deste
+          # dispatch para esta tag já não os encontra (seria preciso
+          # reverter os padrões primeiro).
           $versaoApp = $env:VERSAO_APP
           $apps = @(
             @{ Repo = "therobertojr/play-it";   Nome = "Play It!";   Padrao = "Play.It._${versaoApp}_x64_pt-BR.msi" },
-            @{ Repo = "therobertojr/make-it";   Nome = "Make It!";   Padrao = "Make It!_${versaoApp}_x64_pt-BR.msi" },
-            @{ Repo = "therobertojr/record-it"; Nome = "Record It!"; Padrao = "Record It!_${versaoApp}_x64_pt-BR.msi" }
+            @{ Repo = "therobertojr/make-it";   Nome = "Make It!";   Padrao = "Make.It._${versaoApp}_x64_pt-BR.msi" },
+            @{ Repo = "therobertojr/record-it"; Nome = "Record It!"; Padrao = "Record.It._${versaoApp}_x64_pt-BR.msi" }
           )
           foreach ($app in $apps) {
             $dir = "instalador/windows/tmp-$($app.Nome)"
@@ -197,24 +205,26 @@ jobs:
           # Cada .deb é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o pacote unificado espera
           # (AU-M4): "<pacote>_<versão da app>_amd64.deb". O download é pelo
-          # nome EXATO do .deb do CI — e o Tauri nomeia o .deb pelo
-          # nome do programa (productName: "Play It!_…", "Make It!_…",
-          # "Record It!_…"), NÃO pelo nome do pacote Cargo em
-          # minúsculas. A versão anterior deste passo procurava
-          # "<pacote>_…_amd64.deb" (C10, 7747d73) e nunca encontrava
-          # nada — foi o que partiu o job Linux da run #4 da
-          # v0.2.0-beta.1, embora os 3 .deb já estivessem publicados.
-          # O glob '*.deb' apanhava também os .deb canónicos
-          # republicados na Release da suíte e o passo falhava a
-          # contar 4 em vez de 1 (run #2). O nome canónico difere do
-          # nome do CI, por isso o job já não republica os .deb
-          # individuais — só o .tar.gz.
+          # nome REAL do .deb — e o nome real é HIGIENIZADO: o GitHub
+          # substitui espaços e `!` por `.` ("Play.It._…", "Make.It._…",
+          # "Record.It._…"); o nome bonito ("Play It!_…") é só o rótulo de
+          # exibição na página da Release e NÃO é o nome do ficheiro.
+          # (Correcção da premissa da ronda 7: o .deb NÃO é publicado com
+          # o nome de exibição — o rótulo enganou-nos, e foi o que partiu
+          # o job Linux do dispatch #5.) O Tauri nomeia o .deb pelo nome
+          # do programa (productName), NÃO pelo nome do pacote Cargo em
+          # minúsculas — a versão anterior procurava "<pacote>_…_amd64.deb"
+          # (C10, 7747d73) e nunca encontrava nada (run #4). O glob '*.deb'
+          # apanhava também os .deb canónicos republicados na Release da
+          # suíte e o passo falhava a contar 4 em vez de 1 (run #2). O nome
+          # canónico difere do nome real, por isso o job já não republica
+          # os .deb individuais — só o .tar.gz.
           for spec in "therobertojr/play-it play-it" "therobertojr/make-it make-it" "therobertojr/record-it record-it"; do
             repo="${spec%% *}"; pacote="${spec##* }"
             case "$pacote" in
-              play-it) nome="Play It!" ;;
-              make-it) nome="Make It!" ;;
-              record-it) nome="Record It!" ;;
+              play-it) nome="Play.It." ;;
+              make-it) nome="Make.It." ;;
+              record-it) nome="Record.It." ;;
             esac
             dir="instalador/linux/tmp-$pacote"
             ok=0
