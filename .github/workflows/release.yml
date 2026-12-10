@@ -30,6 +30,11 @@ name: Release — Instalador unificado
 # Se uma Release trouxer mais do que um .msi/.deb por app com o nome
 # exato, o workflow falha em vez de adivinhar.
 #
+# EXCEÇÃO v0.2.0-beta.1 (só o play-it): o .msi foi carregado na Release
+# pela interface web do GitHub, que higieniza o nome do asset — ver o
+# comentário no passo de download do job Windows; o padrão lá é o nome
+# higienizado e o rename repõe o nome exacto que o NSIS espera.
+#
 # DUAS VERSÕES (v0.2.0-beta.1): a VERSÃO DA TAG é a tag sem "v"
 # (`0.2.0-beta.1`) — dá o nome ao .exe unificado, ao .tar.gz e ao
 # título da Release; a VERSÃO DA APP é a tag sem o sufixo pré-release
@@ -92,20 +97,32 @@ jobs:
           # Cada .msi é descarregado para uma pasta temporária própria e
           # renomeado para o nome canónico que o NSIS espera (AU-M4):
           # "<Programa>_<versão da app>_x64_pt-BR.msi". O download é pelo nome
-          # exato do .msi do CI (que já é o nome canónico): o glob
-          # "*.msi" apanhava também os .msi republicados na Release da
-          # suíte e o passo falhava a contar mais do que um num re-run.
+          # do asset como ele está publicado na Release da app (não pelo glob
+          # "*.msi": o glob apanhava também os .msi republicados na Release da
+          # suíte e o passo falhava a contar mais do que um num re-run).
+          # EXCEÇÃO (v0.2.0-beta.1, só o play-it): o .msi do Play It! teve de
+          # ser carregado na Release pela interface web do GitHub (o CI não o
+          # consegue publicar — 403 "Resource not accessible by integration"
+          # no passo de publicação) e a web UI HIGIENIZA o nome do asset
+          # (espaços e `!` viram `.`), por isso o asset está como
+          # "Play.It._0.2.0_x64_pt-BR.msi" e o padrão de download do play-it
+          # é o nome higienizado. O Move-Item abaixo repõe o nome exacto que
+          # o .nsi espera. Contorno de uma só versão: quando o CI voltar a
+          # publicar o .msi (nome exacto, via API), o padrão do play-it tem
+          # de voltar ao nome exacto — e depois de o asset higienizado ser
+          # apagado da Release, um re-run deste dispatch para esta tag já
+          # não o encontra (seria preciso reverter o padrão primeiro).
           $versaoApp = $env:VERSAO_APP
           $apps = @(
-            @{ Repo = "therobertojr/play-it";   Nome = "Play It!" },
-            @{ Repo = "therobertojr/make-it";   Nome = "Make It!" },
-            @{ Repo = "therobertojr/record-it"; Nome = "Record It!" }
+            @{ Repo = "therobertojr/play-it";   Nome = "Play It!";   Padrao = "Play.It._${versaoApp}_x64_pt-BR.msi" },
+            @{ Repo = "therobertojr/make-it";   Nome = "Make It!";   Padrao = "Make It!_${versaoApp}_x64_pt-BR.msi" },
+            @{ Repo = "therobertojr/record-it"; Nome = "Record It!"; Padrao = "Record It!_${versaoApp}_x64_pt-BR.msi" }
           )
           foreach ($app in $apps) {
             $dir = "instalador/windows/tmp-$($app.Nome)"
             $ok = $false
             for ($t = 1; $t -le 30; $t++) {
-              gh release download $env:TAG --repo $app.Repo --pattern "$($app.Nome)_${versaoApp}_x64_pt-BR.msi" --dir $dir --clobber
+              gh release download $env:TAG --repo $app.Repo --pattern "$($app.Padrao)" --dir $dir --clobber
               if ($LASTEXITCODE -eq 0) { $ok = $true; break }
               Write-Host "À espera dos instaladores de $($app.Repo) (tentativa $t/30)..."
               Start-Sleep -Seconds 60
