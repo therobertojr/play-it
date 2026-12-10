@@ -162,6 +162,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem instalador/windows/*.exe | ForEach-Object { Write-Host "  $($_.Name)" }
 
+      - name: Guardar o instalador como artefacto (fallback 403)
+        # A publicação na Release falha com 403 (o PATCH da release é
+        # rejeitado mesmo com `contents: write` e com a definição do
+        # repositório em leitura e escrita — causa por apurar). Guardar
+        # o .exe como artefacto do workflow garante que o ficheiro não
+        # se perde quando o runner é descartado: depois descarrega-se
+        # o artefacto e carrega-se o .exe na Release pela interface web
+        # (o nome não tem espaços nem `!`, por isso não é higienizado).
+        uses: actions/upload-artifact@v4
+        with:
+          name: hitmo-suite-windows
+          path: instalador/windows/HitmoAudioSuite-*-Windows-x64.exe
+          if-no-files-found: error
+
       - name: Publicar na Release da suíte
         uses: softprops/action-gh-release@v2
         with:
@@ -261,6 +275,17 @@ jobs:
             "record-it_${VERSAO_APP}_amd64.deb" \
             instalar-suite.sh INSTALACAO-SUITE.md
           ls -la hitmo-audio-suite-*-linux.tar.gz
+
+      - name: Guardar o pacote como artefacto (fallback 403)
+        # Ver o passo homónimo no job windows: a publicação na Release
+        # falha com 403. Guardar o .tar.gz como artefacto garante que o
+        # ficheiro não se perde; depois carrega-se na Release pela
+        # interface web (o nome não tem espaços nem `!`).
+        uses: actions/upload-artifact@v4
+        with:
+          name: hitmo-suite-linux
+          path: hitmo-audio-suite-*-linux.tar.gz
+          if-no-files-found: error
 
       - name: Publicar na Release da suíte
         uses: softprops/action-gh-release@v2
